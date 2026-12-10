@@ -132,7 +132,7 @@ class App:
         self.tree.tag_configure('pending',background='#deddd4')
         self.tree.bind('<Double-1>',lambda event:self.edit_selected())
         self.label(body,'Doble clic para corregir. Eshop permanece en guías y control; SKU nuevos → PT.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(9,0))
-        self.bottom=tk.Frame(page,bg=PAPER);self.bottom.pack(fill='x',pady=(17,0))
+        self.bottom=tk.Frame(page,bg=PAPER);self.bottom.pack(side='bottom',fill='x',pady=(17,0),before=review)
         self.status=tk.StringVar(value='Selecciona el PDF y el TXT, o abre el ZIP descargado.')
         self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=520).pack(side='left',fill='x',expand=True)
         self.generate_button=self.button(self.bottom,'GENERAR ARCHIVOS  →',self.generate,True);self.generate_button.pack(side='right')

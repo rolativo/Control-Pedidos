@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory() as d:
             app.show_page(page);root.update();assert app.pages[page].winfo_ismapped()
         for width,height in ((1280,860),(1100,760)):
             root.geometry(f'{width}x{height}');root.update()
+            print('Geometry',width,height,'button',app.generate_button.winfo_ismapped(),app.generate_button.winfo_y(),'tree',app.tree.winfo_height())
             assert app.generate_button.winfo_ismapped()
             assert app.generate_button.winfo_rooty()+app.generate_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
             assert app.tree.winfo_height()>60
@@ -55,4 +56,9 @@ with tempfile.TemporaryDirectory() as d:
         bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
         ImageGrab.grab(bbox=bounds).save('Berserker_interfaz.png')
         print('Interfaz real: navegación, revisión, persistencia y generación correctas.')
-    finally:root.destroy()
+    finally:
+        try:
+            root.update()
+            bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
+            ImageGrab.grab(bbox=bounds).save('Berserker_interfaz.png')
+        finally:root.destroy()
