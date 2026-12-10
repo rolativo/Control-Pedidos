@@ -1,0 +1,329 @@
+"""Interfaz de escritorio de Berserker, en español."""
+from pathlib import Path
+import copy
+import os
+import queue
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from PIL import Image,ImageTk
+from berserker import VERSION
+from berserker.core import Library,AREAS,asset,load_batch,load_zip,generate,export_copy,rule_key,detect_multiplier
+from control import ControlError,order_identity
+
+PAPER='#f7f6f0'; INK='#151515'; WHITE='#ffffff'; MUTED='#66655f'; GRAY='#e9e8e2'
+
+
+def open_path(path):
+    if sys.platform=='win32':os.startfile(str(path))
+    elif sys.platform=='darwin':subprocess.Popen(['open',str(path)])
+    else:subprocess.Popen(['xdg-open',str(path)])
+
+
+class App:
+    def __init__(self,root,library=None):
+        self.root=root; self.library=library or Library();self.batch=None;self.result=None
+        self.pdf=None;self.txt=None;self.zip=None;self.busy=False;self.events=queue.Queue()
+        root.title('Berserker');root.geometry('1280x860');root.minsize(1100,760);root.configure(bg=PAPER)
+        style=ttk.Style(root);style.theme_use('clam')
+        style.configure('.',font=('Segoe UI',10),background=PAPER,foreground=INK)
+        style.configure('Treeview',background=WHITE,fieldbackground=WHITE,foreground=INK,rowheight=29,borderwidth=0)
+        style.configure('Treeview.Heading',background=GRAY,foreground=INK,font=('Segoe UI',9,'bold'),padding=(8,10))
+        style.map('Treeview',background=[('selected',INK)],foreground=[('selected',WHITE)])
+        style.configure('TCombobox',fieldbackground=WHITE,background=WHITE,foreground=INK)
+        style.configure('TNotebook',background=PAPER,borderwidth=0)
+        style.configure('TNotebook.Tab',padding=(18,9),background=GRAY,foreground=INK)
+        style.map('TNotebook.Tab',background=[('selected',INK)],foreground=[('selected',WHITE)])
+        style.configure('TCheckbutton',background=PAPER)
+        self.icon=ImageTk.PhotoImage(Image.open(asset('manga.png')).resize((64,114)))
+        root.iconphoto(True,self.icon)
+        if sys.platform=='win32':root.iconbitmap(str(asset('berserker.ico')))
+        self.side=tk.Frame(root,bg=INK,width=218);self.side.pack(side='left',fill='y');self.side.pack_propagate(False)
+        self.label(self.side,'BERSERKER',25,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18,pady=(25,2))
+        self.label(self.side,'CONTROL · GUÍAS · AHK',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=20)
+        self.nav={}
+        for key,title in [('process','01  PROCESAR PEDIDOS'),('library','02  BIBLIOTECA'),('copies','03  COPIAS ACTUALIZADAS')]:
+            button=tk.Button(self.side,text=title,command=lambda k=key:self.show_page(k),font=('Segoe UI',9,'bold'),
+                       bg=INK,fg=WHITE,activebackground=WHITE,activeforeground=INK,relief='solid',bd=1,
+                       padx=8,pady=12,anchor='w',cursor='hand2')
+            button.pack(fill='x',padx=18,pady=(30 if key=='process' else 9,0));self.nav[key]=button
+        picture=Image.open(asset('manga.png')).convert('RGB');picture.thumbnail((180,322))
+        self.art=ImageTk.PhotoImage(picture)
+        tk.Label(self.side,image=self.art,bg=WHITE,bd=1,relief='solid').pack(pady=(30,12))
+        self.label(self.side,'TU BIBLIOTECA, TUS REGLAS.',9,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18)
+        self.label(self.side,'Las correcciones se conservan.',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=18,pady=5)
+        self.label(self.side,'Versión '+VERSION,9,bg=INK,fg='#bbbbbb').pack(side='bottom',anchor='w',padx=18,pady=20)
+        self.main=tk.Frame(root,bg=PAPER);self.main.pack(side='left',fill='both',expand=True,padx=28,pady=23)
+        self.pages={}
+        self.make_process();self.make_library();self.make_copies();self.show_page('process')
+        root.after(100,self.poll)
+        root.report_callback_exception=lambda kind,exc,tb:self.error(exc.with_traceback(tb))
+
+    def label(self,parent,text='',size=10,bold=False,**kw):
+        return tk.Label(parent,text=text,font=('Segoe UI',size,'bold' if bold else 'normal'),
+                        bg=kw.pop('bg',PAPER),fg=kw.pop('fg',INK),anchor='w',justify='left',**kw)
+
+    def button(self,parent,title,command,black=False):
+        return tk.Button(parent,text=title,command=command,bg=INK if black else WHITE,fg=WHITE if black else INK,
+                    activebackground=GRAY,activeforeground=INK,relief='solid',bd=1,padx=13,pady=9,
+                    font=('Segoe UI',9,'bold'),cursor='hand2')
+
+    def panel(self,parent,title):
+        outer=tk.Frame(parent,bg=INK,bd=0);inner=tk.Frame(outer,bg=WHITE);inner.pack(fill='both',expand=True,padx=2,pady=2)
+        self.label(inner,title,10,True,bg=WHITE).pack(anchor='w',padx=13,pady=10)
+        tk.Frame(inner,bg=INK,height=2).pack(fill='x')
+        body=tk.Frame(inner,bg=WHITE);body.pack(fill='both',expand=True,padx=12,pady=12)
+        return outer,body
+
+    def header(self,parent,title,subtitle):
+        self.label(parent,'DE LA VENTA AL SURTIDO',9,True).pack(anchor='w')
+        self.label(parent,title,29,True).pack(anchor='w',pady=(4,2))
+        self.label(parent,subtitle,10,fg=MUTED).pack(anchor='w',pady=(0,17))
+        tk.Frame(parent,bg=INK,height=3).pack(fill='x',pady=(0,16))
+
+    def show_page(self,name):
+        if self.busy:return
+        for key,page in self.pages.items():
+            page.pack_forget();self.nav[key].configure(bg=WHITE if key==name else INK,fg=INK if key==name else WHITE)
+        self.pages[name].pack(fill='both',expand=True)
+        if name=='library':self.refresh_library()
+        if name=='process' and self.batch:
+            for item in self.batch.items:
+                item.area=self.library.area(item.sku)
+                rule=self.library.data['rules'].get(rule_key(item.product.sku,item.product.description))
+                if rule:
+                    item.multiplier=rule['multiplier'];item.reason='Regla guardada en biblioteca'
+                elif item.reason=='Regla guardada en biblioteca':
+                    item.multiplier,item.reason=detect_multiplier(item.product.description)
+            self.refresh()
+
+    def make_process(self):
+        page=tk.Frame(self.main,bg=PAPER);self.pages['process']=page
+        self.header(page,'PROCESAR PEDIDOS.','Lee el control, revisa las cantidades y prepara tus archivos.')
+        top,body=self.panel(page,'01 / ARCHIVOS DEL PEDIDO');top.pack(fill='x')
+        self.pdf_name=tk.StringVar(value='Selecciona la hoja de control PDF')
+        self.txt_name=tk.StringVar(value='Selecciona las guías TXT')
+        for row,(variable,kind,title) in enumerate([(self.pdf_name,'pdf','ELEGIR PDF'),(self.txt_name,'txt','ELEGIR TXT')]):
+            self.label(body,textvariable=variable,bg=WHITE,size=9,wraplength=610).grid(row=row,column=0,sticky='w',pady=3,padx=(0,10))
+            self.button(body,title,lambda k=kind:self.choose(k)).grid(row=row,column=1,sticky='e',pady=3)
+        body.columnconfigure(0,weight=1)
+        self.button(body,'ABRIR ZIP',lambda:self.choose('zip')).grid(row=0,column=2,rowspan=2,padx=(12,0))
+        self.statrow=tk.Frame(page,bg=PAPER);self.statrow.pack(fill='x',pady=16)
+        self.stats=[]
+        for caption in ('PEDIDOS','PRODUCTOS','AHK POR ÁREA','POR REVISAR'):
+            frame=tk.Frame(self.statrow,bg=WHITE,highlightbackground=INK,highlightthickness=2)
+            frame.pack(side='left',fill='x',expand=True,padx=(0,8))
+            value=self.label(frame,'—',20,True,bg=WHITE);value.pack(anchor='w',padx=13,pady=(8,0))
+            self.label(frame,caption,8,True,bg=WHITE).pack(anchor='w',padx=13,pady=(1,8));self.stats.append(value)
+        review,body=self.panel(page,'02 / REVISA ANTES DE GENERAR');review.pack(fill='both',expand=True)
+        bar=tk.Frame(body,bg=WHITE);bar.pack(fill='x',pady=(0,8))
+        self.pending_only=tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar,text='Solo pendientes',variable=self.pending_only,command=self.refresh).pack(side='left')
+        self.button(bar,'CORREGIR SELECCIONADO',self.edit_selected).pack(side='right')
+        self.button(bar,'TOTALES POR SKU',self.show_totals).pack(side='right',padx=8)
+        columns=('number','sku','sold','multiple','total','area','state')
+        self.tree=ttk.Treeview(body,columns=columns,show='headings',height=7,selectmode='browse')
+        for key,title,width in zip(columns,('PEDIDO','SKU','VENDIDOS','CONTENIDO','TOTAL','ÁREA','ESTADO'),(65,160,75,85,70,90,95)):
+            self.tree.heading(key,text=title);self.tree.column(key,width=width,minwidth=50,stretch=key in ('sku','state'))
+        y=ttk.Scrollbar(body,orient='vertical',command=self.tree.yview);self.tree.configure(yscrollcommand=y.set)
+        y.pack(side='right',fill='y');self.tree.pack(fill='both',expand=True)
+        self.tree.tag_configure('pending',background='#deddd4')
+        self.tree.bind('<Double-1>',lambda event:self.edit_selected())
+        self.label(body,'Doble clic para corregir. Eshop permanece en guías y control; SKU nuevos → PT.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(9,0))
+        self.bottom=tk.Frame(page,bg=PAPER);self.bottom.pack(fill='x',pady=(17,0))
+        self.status=tk.StringVar(value='Selecciona el PDF y el TXT, o abre el ZIP descargado.')
+        self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=520).pack(side='left',fill='x',expand=True)
+        self.generate_button=self.button(self.bottom,'GENERAR ARCHIVOS  →',self.generate,True);self.generate_button.pack(side='right')
+        self.open_button=self.button(self.bottom,'CARPETA',self.open_result);self.open_button.pack(side='right',padx=8);self.open_button.configure(state='disabled')
+
+    def choose(self,kind):
+        if self.busy:return
+        extensions=[('Archivo ZIP','*.zip')] if kind=='zip' else [('PDF','*.pdf')] if kind=='pdf' else [('Guías TXT','*.txt')]
+        path=filedialog.askopenfilename(parent=self.root,title='Selecciona '+kind.upper(),filetypes=extensions)
+        if not path:return
+        if kind=='zip':self.zip=Path(path);self.pdf=self.txt=None;self.pdf_name.set('ZIP: '+Path(path).name);self.txt_name.set('PDF y TXT contenidos en el ZIP')
+        else:
+            self.zip=None;setattr(self,kind,Path(path));(self.pdf_name if kind=='pdf' else self.txt_name).set(Path(path).name)
+        if self.zip or (self.pdf and self.txt):self.work(self.load,'load')
+
+    def load(self):
+        return load_zip(self.zip,self.library) if self.zip else load_batch(self.pdf,self.txt,self.library)
+
+    def refresh(self):
+        if not self.batch:return
+        self.tree.delete(*self.tree.get_children())
+        for i,item in enumerate(self.batch.items):
+            if self.pending_only.get() and not item.pending:continue
+            self.tree.insert('', 'end',iid=str(i),values=(f'{item.order_index+1:02d}',item.sku or '(sin SKU)',
+                item.sold if item.sold is not None else '—',item.multiplier or 'Confirmar',item.total if item.total is not None else '—',
+                'Eshop' if item.area=='ESHOP' else item.area,'REVISAR' if item.pending else 'LISTO'),tags=('pending',) if item.pending else ())
+        totals=self.batch.totals();areas=' + '.join(a for a in ('PT','ALMACEN') if totals[a]) or '—'
+        for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),areas,sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
+        self.status.set('Revisa los productos pendientes. Las descripciones del control se limitan a 60 caracteres.')
+
+    def edit_selected(self):
+        if self.busy or not self.batch:return
+        selected=self.tree.selection()
+        if not selected:return
+        i=int(selected[0]);item=self.batch.items[i]
+        dialog=tk.Toplevel(self.root);dialog.title('Corregir producto');dialog.configure(bg=PAPER);dialog.transient(self.root);dialog.grab_set()
+        frame=tk.Frame(dialog,bg=PAPER,padx=24,pady=20);frame.pack(fill='both',expand=True)
+        self.label(frame,order_identity(self.batch.orders[item.order_index]),11,True,wraplength=560).pack(anchor='w')
+        self.label(frame,item.product.description,11,wraplength=560).pack(anchor='w',pady=(12,3))
+        self.label(frame,item.reason,10,fg=MUTED,wraplength=560).pack(anchor='w',pady=(0,15))
+        values={}
+        for title,key,value in [('SKU','sku',item.sku or ''),('Unidades vendidas','sold',item.sold or ''),('Contenido por presentación','multiple',item.multiplier or '')]:
+            self.label(frame,title,10,True).pack(anchor='w',pady=(8,3));v=tk.StringVar(value=str(value));entry=ttk.Entry(frame,textvariable=v,width=42)
+            if key=='sku' and item.sku:entry.configure(state='readonly')
+            entry.pack(fill='x');values[key]=v
+        self.label(frame,'Ubicación para el AHK',10,True).pack(anchor='w',pady=(8,3))
+        area=tk.StringVar(value=item.area);ttk.Combobox(frame,textvariable=area,values=AREAS,state='readonly').pack(fill='x')
+        remember=tk.BooleanVar(value=True);ttk.Checkbutton(frame,text='Guardar la regla de cantidad para esta presentación',variable=remember).pack(anchor='w',pady=14)
+        def save():
+            try:
+                sold=int(values['sold'].get());multiple=int(values['multiple'].get());sku=values['sku'].get().strip()
+                if sold<=0 or multiple<=0 or not sku:raise ValueError()
+                self.library.location(sku,area.get())
+                if remember.get():self.library.set_rule(item.product.sku,item.product.description,multiple,sku)
+                item.sold=sold;item.multiplier=multiple;item.sku=sku;item.area=area.get();item.reason='Cantidad confirmada por el usuario'
+                for other in self.batch.items:
+                    other.area=self.library.area(other.sku)
+                    if remember.get() and rule_key(other.product.sku,other.product.description)==rule_key(item.product.sku,item.product.description):
+                        other.multiplier=multiple;other.sku=sku;other.reason='Regla guardada en biblioteca'
+                dialog.destroy();self.refresh()
+            except ValueError:messagebox.showerror('Revisa los datos','Escribe SKU y cantidades enteras mayores que cero.',parent=dialog)
+            except Exception as exc:self.error(exc)
+        self.button(frame,'GUARDAR CORRECCIÓN',save,True).pack(anchor='e')
+
+    def show_totals(self):
+        if not self.batch:return
+        win=tk.Toplevel(self.root);win.title('Totales por SKU');win.geometry('640x520')
+        tree=ttk.Treeview(win,columns=('sku','quantity','area'),show='headings')
+        for col,title in [('sku','SKU'),('quantity','TOTAL CALCULADO'),('area','ÁREA')]:tree.heading(col,text=title)
+        tree.pack(fill='both',expand=True,padx=15,pady=15)
+        for area,rows in self.batch.totals().items():
+            for sku,quantity in rows.items():tree.insert('','end',values=(sku,quantity,'Eshop (sin AHK)' if area=='ESHOP' else area))
+
+    def make_library(self):
+        page=tk.Frame(self.main,bg=PAPER);self.pages['library']=page
+        self.header(page,'TU BIBLIOTECA.','Modifica las ubicaciones y las reglas que quieres conservar.')
+        tabs=ttk.Notebook(page);tabs.pack(fill='both',expand=True)
+        locations=tk.Frame(tabs,bg=PAPER,padx=12,pady=14);rules=tk.Frame(tabs,bg=PAPER,padx=12,pady=14)
+        tabs.add(locations,text='UBICACIONES');tabs.add(rules,text='REGLAS DE CANTIDAD')
+        self.search=tk.StringVar();entry=ttk.Entry(locations,textvariable=self.search);entry.pack(fill='x',pady=(0,12));self.search.trace_add('write',lambda *a:self.refresh_library())
+        self.locations=ttk.Treeview(locations,columns=('sku','area'),show='headings',height=10)
+        self.locations.heading('sku',text='SKU');self.locations.heading('area',text='UBICACIÓN');self.locations.pack(fill='both',expand=True)
+        self.locations.bind('<<TreeviewSelect>>',self.select_location)
+        edit=tk.Frame(locations,bg=PAPER);edit.pack(fill='x',pady=15)
+        self.location_sku=tk.StringVar();self.location_area=tk.StringVar(value='PT')
+        self.label(edit,'SKU',9,True).grid(row=0,column=0,sticky='w');ttk.Entry(edit,textvariable=self.location_sku,width=30).grid(row=1,column=0,padx=(0,12))
+        self.label(edit,'Ubicación',9,True).grid(row=0,column=1,sticky='w');ttk.Combobox(edit,textvariable=self.location_area,values=AREAS,state='readonly',width=15).grid(row=1,column=1,padx=(0,12))
+        self.button(edit,'GUARDAR',self.save_location,True).grid(row=1,column=2,padx=(0,8));self.button(edit,'ELIMINAR',self.delete_location).grid(row=1,column=3)
+        self.label(locations,'SKU sin ubicación → PT. Eshop no se incluye en los archivos AHK.',9,fg=MUTED).pack(anchor='w')
+        self.rules=ttk.Treeview(rules,columns=('sku','description','multiple'),show='headings')
+        for col,title,width in [('sku','SKU',140),('description','PRESENTACIÓN',500),('multiple','CONTENIDO',90)]:self.rules.heading(col,text=title);self.rules.column(col,width=width)
+        self.rules.pack(fill='both',expand=True)
+        self.button(rules,'ELIMINAR REGLA SELECCIONADA',self.delete_rule).pack(anchor='e',pady=12)
+        self.label(rules,'Para crear o cambiar una regla, abre el producto en la pantalla de proceso.',9,fg=MUTED).pack(anchor='w')
+
+    def refresh_library(self):
+        if not hasattr(self,'locations'):return
+        self.locations.delete(*self.locations.get_children())
+        query=self.search.get().casefold()
+        for sku,area in sorted(self.library.data['locations'].items()):
+            if query in sku.casefold():self.locations.insert('','end',values=(sku,area))
+        self.rules.delete(*self.rules.get_children())
+        for key,rule in self.library.data['rules'].items():self.rules.insert('','end',iid=key,values=(rule.get('sku') or '(sin SKU)',rule['description'],rule['multiplier']))
+
+    def select_location(self,event=None):
+        selected=self.locations.selection()
+        if selected:
+            sku,area=self.locations.item(selected[0],'values');self.location_sku.set(sku);self.location_area.set(area)
+
+    def save_location(self):
+        if self.busy:return
+        try:self.library.location(self.location_sku.get(),self.location_area.get());self.refresh_library()
+        except Exception as exc:self.error(exc)
+
+    def delete_location(self):
+        if self.busy:return
+        self.library.data['locations'].pop(self.location_sku.get().strip().upper(),None)
+        try:self.library.save();self.refresh_library()
+        except Exception as exc:self.error(exc)
+
+    def delete_rule(self):
+        if self.busy:return
+        selected=self.rules.selection()
+        if selected:
+            self.library.data['rules'].pop(selected[0],None)
+            try:self.library.save();self.refresh_library()
+            except Exception as exc:self.error(exc)
+
+    def make_copies(self):
+        page=tk.Frame(self.main,bg=PAPER);self.pages['copies']=page
+        self.header(page,'LLEVA TUS CAMBIOS.','Exporta una copia actualizada del programa con tu biblioteca.')
+        panel,body=self.panel(page,'COPIA PORTABLE');panel.pack(fill='x')
+        self.label(body,'Es-todo-poderOSO-A01-dd-aa-mm.zip',18,True,bg=WHITE).pack(anchor='w',pady=(5,15))
+        self.label(body,'A01: consecutivo de copia · dd: día · aa: año · mm: minutos.',11,bg=WHITE).pack(anchor='w')
+        self.label(body,'La copia incluye el ejecutable y tus ubicaciones y reglas guardadas.\nExtrae el ZIP completo en otro equipo y abre Berserker.exe.',11,bg=WHITE,wraplength=760).pack(anchor='w',pady=16)
+        self.export_button=self.button(body,'GENERAR COPIA ACTUALIZADA',self.export,True);self.export_button.pack(anchor='w',pady=8)
+        self.copy_status=tk.StringVar(value='Tus modificaciones se guardan automáticamente en la biblioteca.')
+        self.label(page,textvariable=self.copy_status,size=10,fg=MUTED,wraplength=850).pack(anchor='w',pady=18)
+
+    def generate(self):
+        if self.busy:return
+        if not self.batch:messagebox.showinfo('Selecciona archivos','Primero elige tu control y tus guías.',parent=self.root);return
+        pending=sum(p.pending for p in self.batch.items)
+        if pending:
+            self.pending_only.set(True);self.refresh();messagebox.showinfo('Revisar cantidades',f'Hay {pending} productos pendientes. Ábrelos con doble clic para confirmar sus cantidades.',parent=self.root);return
+        folder=filedialog.askdirectory(parent=self.root,title='Carpeta de salida',initialdir=str((self.zip or self.pdf).parent) if self.zip or self.pdf else str(Path.home()))
+        if folder:self.work(lambda:generate(copy.deepcopy(self.batch),Path(folder),self.library),'generate')
+
+    def export(self):
+        if self.busy:return
+        if not getattr(sys,'frozen',False):messagebox.showinfo('Copia portable','Esta función estará disponible al abrir el ejecutable de Windows.',parent=self.root);return
+        folder=filedialog.askdirectory(parent=self.root,title='Guardar copia actualizada')
+        if folder:self.work(lambda:export_copy(self.library,Path(sys.executable),folder),'copy')
+
+    def open_result(self):
+        if self.result:open_path(self.result)
+
+    def work(self,command,kind):
+        if self.busy:return
+        self.busy=True;self.generate_button.configure(state='disabled');self.export_button.configure(state='disabled')
+        self.status.set('Preparando archivos…');self.copy_status.set('Preparando copia…' if kind=='copy' else 'Tus cambios se conservan en la biblioteca.')
+        def worker():
+            try:self.events.put((kind,True,command()))
+            except Exception as exc:self.events.put((kind,False,exc))
+        threading.Thread(target=worker,daemon=True).start()
+
+    def poll(self):
+        try:
+            kind,ok,value=self.events.get_nowait();self.busy=False
+            self.generate_button.configure(state='normal');self.export_button.configure(state='normal')
+            if not ok:self.error(value)
+            elif kind=='load':self.batch=value;self.result=None;self.open_button.configure(state='disabled');self.refresh()
+            elif kind=='generate':
+                self.result=value;self.open_button.configure(state='normal');self.status.set('Archivos listos. '+str(value));open_path(value)
+            elif kind=='copy':self.copy_status.set('Copia guardada: '+str(value));open_path(value.parent)
+        except queue.Empty:pass
+        self.root.after(100,self.poll)
+
+    def error(self,exc):
+        import traceback
+        from datetime import datetime
+        folder=self.library.path.parent/'Errores';log=None
+        try:
+            folder.mkdir(parents=True,exist_ok=True)
+            for n in range(1000):
+                p=folder/('Error_Berserker'+(f'_{n}' if n else '')+'.txt')
+                try:
+                    with p.open('x',encoding='utf-8') as stream:
+                        stream.write('BERSERKER '+VERSION+'\n'+datetime.now().isoformat()+'\n\n'+str(exc)+'\n\n'+''.join(traceback.format_exception(type(exc),exc,exc.__traceback__)))
+                    log=p;break
+                except FileExistsError:continue
+        except OSError:pass
+        self.status.set(str(exc).splitlines()[0])
+        messagebox.showerror('Berserker · Revisa estos datos',str(exc)+(f'\n\nArchivo de error: {log}' if log else ''),parent=self.root)

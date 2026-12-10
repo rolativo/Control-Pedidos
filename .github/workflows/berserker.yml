@@ -1,0 +1,46 @@
+name: Berserker para Windows
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'berserker/**'
+      - 'berserker_app.py'
+      - 'control.py'
+      - 'etiquetas.py'
+      - 'requirements*.txt'
+      - '.github/workflows/berserker.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  berserker:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements-build.txt
+      - name: Probar motor y biblioteca
+        run: python -m unittest discover -s berserker/tests -v
+      - name: Probar interfaz de Windows
+        run: python berserker/tests/windows_ui.py
+      - name: Crear Berserker.exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name Berserker --icon berserker/assets/berserker.ico --collect-data reportlab --add-data "berserker/assets:berserker/assets" berserker_app.py
+      - name: Probar ejecutable y copia portable
+        run: python berserker/tests/windows_exe.py dist/Berserker.exe
+      - name: Guardar ejecutable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Berserker_Windows
+          path: dist/Berserker.exe
+          retention-days: 90
+          if-no-files-found: error
+      - name: Guardar interfaz real
+        uses: actions/upload-artifact@v4
+        with:
+          name: Berserker_interfaz
+          path: Berserker_interfaz.png
+          retention-days: 30

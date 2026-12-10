@@ -1,0 +1,58 @@
+"""Prueba de ventana real, corrección, biblioteca y generación sin enviar teclas."""
+from pathlib import Path
+import sys,tempfile,time,tkinter as tk
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+from PIL import ImageGrab
+from control import Order,Product,render_pdf
+from berserker.core import Library,load_batch
+from berserker.ui import App
+from berserker.tests.test_core import label
+
+
+def descendants(widget):
+    result=[]
+    for child in widget.winfo_children():result.append(child);result.extend(descendants(child))
+    return result
+
+
+with tempfile.TemporaryDirectory() as d:
+    folder=Path(d);lib=Library(folder/'library.json');pdf=folder/'control.pdf';txt=folder/'guias.txt'
+    render_pdf([Order(pack_id='2000018000000001',products=[Product('TMPN',1,'Lanuevaperla 10 Toalla Pullman 60x40'),
+                Product('CTP',2,'5 Cobija Tilma 1.10 Kg'),Product('MT145X300LG-18',1,'Mantel Rectangular 300 X 150')])],pdf)
+    txt.write_text(label('2000018000000001'),encoding='utf-8')
+    root=tk.Tk();app=App(root,lib)
+    try:
+        app.batch=load_batch(pdf,txt,lib);app.pdf=pdf;app.txt=txt;app.refresh();root.update()
+        assert len(app.tree.get_children())==3
+        assert sum(p.pending for p in app.batch.items)==1
+        app.show_page('library');app.location_sku.set('TMPN');app.location_area.set('ALMACEN');app.save_location()
+        assert Library(lib.path).area('TMPN')=='ALMACEN'
+        app.location_area.set('PT');app.save_location();app.show_page('process')
+        app.tree.selection_set('2');app.edit_selected();root.update()
+        dialogs=[w for w in root.winfo_children() if isinstance(w,tk.Toplevel)]
+        assert len(dialogs)==1
+        dialog=dialogs[0];entries=[w for w in descendants(dialog) if w.winfo_class()=='TEntry']
+        assert len(entries)==3
+        entries[2].insert(0,'1')
+        save=next(w for w in descendants(dialog) if w.winfo_class()=='Button' and w.cget('text')=='GUARDAR CORRECCIÓN')
+        save.invoke();root.update()
+        assert not any(p.pending for p in app.batch.items)
+        assert Library(lib.path).data['rules']
+        with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')),patch('berserker.ui.open_path'):
+            app.generate();deadline=time.monotonic()+15
+            while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+            assert not app.busy and app.result and (app.result/'Control_resumido.pdf').exists()
+            assert len(list(app.result.glob('*.ahk')))==2
+        for page in ('library','copies','process'):
+            app.show_page(page);root.update();assert app.pages[page].winfo_ismapped()
+        for width,height in ((1280,860),(1100,760)):
+            root.geometry(f'{width}x{height}');root.update()
+            assert app.generate_button.winfo_ismapped()
+            assert app.generate_button.winfo_rooty()+app.generate_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
+            assert app.tree.winfo_height()>60
+        root.geometry('1280x860');root.update()
+        bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
+        ImageGrab.grab(bbox=bounds).save('Berserker_interfaz.png')
+        print('Interfaz real: navegación, revisión, persistencia y generación correctas.')
+    finally:root.destroy()

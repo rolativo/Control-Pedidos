@@ -1,0 +1,393 @@
+"""Motor de Berserker. No envía teclas ni imprime durante la generación."""
+from __future__ import annotations
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import unicodedata
+import zipfile
+
+import fitz
+from control import ControlError, Order, Product, read_orders, render_pdf, order_identity, order_ids
+from etiquetas import BLOCK, FO_FIELD, ID_VALUE, insert_label_data, label_identifiers, read_zip
+from berserker import VERSION
+
+
+AREAS = ('PT','ALMACEN','ESHOP')
+
+
+def asset(name):
+    base=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))
+    return base/'berserker'/'assets'/name
+
+
+def normalized(text):
+    text=unicodedata.normalize('NFKD',text)
+    return ' '.join(''.join(c for c in text if not unicodedata.combining(c)).casefold().split())
+
+
+def rule_key(sku,description):
+    return hashlib.sha256((str(sku or '').strip().upper()+'\n'+normalized(description)).encode('utf-8')).hexdigest()
+
+
+class Library:
+    def __init__(self,path=None):
+        if path is None:
+            portable=Path(sys.executable).parent/'biblioteca.json'
+            if getattr(sys,'frozen',False) and portable.is_file():
+                path=portable
+            else:
+                path=Path(os.environ.get('LOCALAPPDATA',Path.home()/'.local'/'share'))/'Berserker'/'biblioteca.json'
+        self.path=Path(path)
+        try:
+            self.data=json.loads((self.path if self.path.exists() else asset('biblioteca_inicial.json')).read_text(encoding='utf-8-sig'))
+            if self.data.get('schema')!=1 or not isinstance(self.data.get('locations'),dict) or not isinstance(self.data.get('rules'),dict):
+                raise ValueError('estructura no reconocida')
+            if any(not isinstance(r,dict) or not isinstance(r.get('multiplier'),int) or r['multiplier']<=0
+                   or not isinstance(r.get('description'),str) for r in self.data['rules'].values()):
+                raise ValueError('hay reglas de cantidad no válidas')
+            if any(v not in AREAS for v in self.data['locations'].values()):
+                raise ValueError('hay ubicaciones distintas de PT, ALMACEN y Eshop')
+        except (ValueError,OSError) as exc:
+            raise ControlError(f'No se pudo leer tu biblioteca: {self.path}\n{exc}') from exc
+
+    def save(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        fd,temporary=tempfile.mkstemp(prefix='.biblioteca-',dir=self.path.parent)
+        try:
+            with os.fdopen(fd,'w',encoding='utf-8') as f:
+                json.dump(self.data,f,ensure_ascii=False,indent=2,sort_keys=True); f.flush(); os.fsync(f.fileno())
+            os.replace(temporary,self.path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+    def area(self,sku):
+        return self.data['locations'].get(str(sku or '').strip().upper(),'PT')
+
+    def location(self,sku,area):
+        sku=sku.strip().upper()
+        if not sku or any(c in sku for c in '^~\r\n\t') or area not in AREAS:
+            raise ControlError('Escribe un SKU y selecciona PT, ALMACEN o Eshop.')
+        self.data['locations'][sku]=area; self.save()
+
+    def set_rule(self,sku,description,multiplier,corrected_sku=None):
+        if not isinstance(multiplier,int) or multiplier<=0:
+            raise ControlError('El contenido por presentación debe ser un entero mayor que cero.')
+        self.data['rules'][rule_key(sku,description)]={'sku':sku,'description':description,
+                            'multiplier':multiplier,'corrected_sku':corrected_sku or sku}
+        self.save()
+
+
+def detect_multiplier(description):
+    text=normalized(description)
+    # El número debe preceder una unidad de contenido o un nombre de producto.
+    nouns=r'(?:piezas?|pzs?\.?|unidad(?:es)?|toallas?|servilletas?|sabanas?|protector(?:es)?|fundas?|mantel(?:es)?|caminos?|cubre\s*almohadas?|cobijas?|batas?|pares?|par|juegos?|cojines?|almohadas?|cortinas?|sabanillas?)\b'
+    dimensions=[m.span() for m in re.finditer(r'\b\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?(?:\s*[x×]\s*\d+(?:[.,]\d+)?)?',text)]
+    values={int(m[1]) for m in re.finditer(r'(?<![\d.,x×/-])(\d+)\s+'+nouns,text)
+            if int(m[1])>0 and not any(a<=m.start(1)<b for a,b in dimensions)}
+    values.update(int(m[1]) for m in re.finditer(r'\b(?:pack|paquete|lote)\s+(?:(?:de|con)\s+)?(\d+)\s*$',text) if int(m[1])>0)
+    if len(values)==1:
+        return values.pop(),'Cantidad indicada en la descripción'
+    if len(values)>1:
+        return None,'Hay varias cantidades posibles: '+', '.join(map(str,sorted(values)))
+    if re.search(r'\b\d+(?:[.,]\d+)?\s*(?:kg|kilos?|kilogramos?|metros?|mts?)\b',text):
+        return None,'Presentación por peso o medida: confirma el contenido que debe indicar la guía'
+    return None,'La descripción no indica una cantidad de contenido clara'
+
+
+@dataclass
+class Item:
+    order_index:int
+    product_index:int
+    product:Product
+    sku:str|None
+    multiplier:int|None
+    area:str
+    reason:str
+    sold:int|None
+
+    @property
+    def total(self):
+        return self.sold*self.multiplier if self.sold is not None and self.multiplier is not None else None
+
+    @property
+    def pending(self):
+        return not self.sku or self.sold is None or self.multiplier is None
+
+
+@dataclass
+class Batch:
+    orders:list
+    items:list[Item]
+    label_text:str
+    source_name:str
+    original_pages:int
+
+    def totals(self):
+        result={a:defaultdict(int) for a in AREAS}
+        for item in self.items:
+            if not item.pending:
+                result[item.area][item.sku.strip().upper()]+=item.total
+        return {a:dict(sorted(values.items())) for a,values in result.items()}
+
+
+def read_compact(source):
+    records={}; pages=0
+    with fitz.open(source) as doc:
+        pages=len(doc)
+        for page in doc:
+            text_lines=[]
+            for b in page.get_text('dict')['blocks']:
+                for l in b.get('lines',[]):
+                    spans=l.get('spans',[])
+                    value=''.join(s['text'] for s in spans).strip()
+                    if value:
+                        text_lines.append({'text':value,'rect':fitz.Rect(l['bbox']),
+                          'size':max(s['size'] for s in spans),'bold':all(s['flags']&16 for s in spans)})
+            boxes=[]
+            for d in page.get_drawings():
+                for entry in d['items']:
+                    if entry[0]=='re' and entry[1].width>160 and entry[1].height>28:
+                        if not any(abs(entry[1].x0-r.x0)<1 and abs(entry[1].y0-r.y0)<1 for r in boxes):boxes.append(entry[1])
+            for box in boxes:
+                left=page.get_textbox(fitz.Rect(box.x0,box.y0,box.x0+40,box.y1)).strip()
+                if not re.fullmatch(r'\d+',left):continue
+                number=int(left)
+                lines=sorted([l for l in text_lines if l['rect'].x0>=box.x0+40
+                              and l['rect'].x1<=box.x1+0.7
+                              and box.y0-0.5<=l['rect'].y0 and l['rect'].y1<=box.y1+0.7],key=lambda l:(round(l['rect'].y0,1),l['rect'].x0))
+                order=Order()
+                for l in lines:
+                    for m in re.finditer(r'(Pack\s*ID|Venta|Gu[ií]a\s*/\s*Env[ií]o)\s*:\s*(\d{8,25})',l['text'],re.I):
+                        kind='pack_id' if m[1].lower().startswith('pack') else 'sale' if m[1].lower()=='venta' else 'shipping_id'
+                        setattr(order,kind,m[2])
+                if not order_ids(order):raise ControlError(f'Consecutivo {number:02d}: el control compacto no tiene un identificador legible.')
+                starts=[]
+                for l in lines:
+                    if l['bold'] and l['size']>=9 and not re.fullmatch(r'×\d+',l['text']):
+                        # Un SKU largo puede ocupar dos líneas en el control.
+                        between=[x for x in lines if starts and not x['bold']
+                                 and starts[-1]['rect'].y0+2<x['rect'].y0<l['rect'].y0]
+                        if starts and not between and l['rect'].y0-starts[-1]['rect'].y0>2:
+                            starts[-1]=dict(starts[-1],text=starts[-1]['text']+l['text'])
+                        else:starts.append(l)
+                for i,l in enumerate(starts):
+                    y=l['rect'].y0; end=starts[i+1]['rect'].y0-1 if i+1<len(starts) else box.y1
+                    section=[x for x in lines if y-2<=x['rect'].y0<end]
+                    quantity=next((int(m[1]) for x in section if (m:=re.fullmatch(r'×(\d+)',x['text']))),None)
+                    descriptions=[x['text'] for x in section if not x['bold'] and x['size']>7.2 and x['size']<9]
+                    variant_text=' '.join(x['text'] for x in section if not x['bold'] and x['size']<=7.2)
+                    variants=[]
+                    for part in variant_text.split(' · '):
+                        if ':' in part:
+                            key,value=part.split(':',1);variants.append((key.strip(),value.strip()))
+                    title=' '.join(descriptions).strip()
+                    if not title:raise ControlError(f'{order_identity(order)}\nSKU: {l["text"]}\nNo se pudo leer su descripción en el control compacto.')
+                    order.products.append(Product(l['text'],quantity,title,variants))
+                if not order.products:raise ControlError(f'{order_identity(order)}\nNo se pudieron separar los productos del control compacto.')
+                if number in records:
+                    old=records[number]
+                    if set(order_ids(old))!=set(order_ids(order)):raise ControlError(f'El consecutivo {number} corresponde a identificadores distintos.')
+                    old.products.extend(order.products)
+                else:records[number]=order
+    if sorted(records)!=list(range(1,len(records)+1)) or not records:
+        raise ControlError('No se reconoce un control original ni un control compacto con consecutivos completos.')
+    return [records[i] for i in sorted(records)],pages
+
+
+def read_control(source):
+    with fitz.open(source) as doc:
+        if doc.needs_pass:raise ControlError('El PDF tiene contraseña.')
+        originals=any(re.search(r'^Productos?$',p.get_text(),re.M|re.I) for p in doc)
+    return read_orders(source) if originals else read_compact(source)
+
+
+def load_batch(pdf,txt,library,source_name=None):
+    orders,pages=read_control(Path(pdf))
+    try:text=Path(txt).read_text(encoding='utf-8-sig')
+    except UnicodeError as exc:raise ControlError('El TXT de las guías no se puede leer como UTF-8.') from exc
+    items=[]
+    for i,order in enumerate(orders):
+        for j,p in enumerate(order.products):
+            multiplier,reason=detect_multiplier(p.description)
+            rule=library.data['rules'].get(rule_key(p.sku,p.description))
+            sku=p.sku
+            if rule:
+                multiplier=rule['multiplier'];sku=rule.get('corrected_sku') or sku;reason='Regla guardada en biblioteca'
+            items.append(Item(i,j,p,sku,multiplier,library.area(sku),reason,p.quantity))
+    return Batch(orders,items,text,source_name or Path(pdf).stem,pages)
+
+
+def load_zip(source,library):
+    pdf,txt,_=read_zip(Path(source))
+    with tempfile.TemporaryDirectory() as tmp:
+        p=Path(tmp)/'control.pdf';t=Path(tmp)/'guias.txt';p.write_bytes(pdf);t.write_bytes(txt)
+        return load_batch(p,t,library,Path(source).stem)
+
+
+def ahk_text(rows):
+    def quote(s):return '"'+str(s).replace('`','``').replace('"','""')+'"'
+    values='\r\n'.join('filas.Push(['+quote(sku)+', '+quote(quantity)+'])' for sku,quantity in sorted(rows.items()))
+    return '''#NoEnv
+#SingleInstance Force
+SendMode Input
+SetWorkingDir %A_ScriptDir%
+SetKeyDelay, 60, 60
+SetTitleMatchMode, 2
+pausado := false
+filas := []
+'''.replace('\n','\r\n')+values+'''
+
+Sleep, 3000
+for i, f in filas
+{
+    Revisar()
+    SendInput % f[1]
+    Esperar(150)
+    Send, {Enter}
+    Esperar(2000)
+    if (f[2] != 1) {
+        Send, {F5}
+        Esperar(200)
+        SendInput % f[2]
+        Esperar(150)
+        Send, {Enter}
+        Esperar(2000)
+    }
+    Send, {Down}
+    Esperar(100)
+}
+MsgBox, 64, Berserker, Proceso terminado.
+ExitApp
+
+F12::
+pausado := !pausado
+return
+Pause::ExitApp
+
+Revisar() {
+    global pausado
+    while (pausado)
+        Sleep, 50
+}
+Esperar(ms) {
+    Sleep, %ms%
+    Revisar()
+}
+'''.replace('\n','\r\n')
+
+
+def transform(batch):
+    index={}
+    for n,o in enumerate(batch.orders):
+        for value in order_ids(o):
+            if value in index and index[value]!=n:raise ControlError('Un identificador aparece en pedidos distintos: '+value)
+            index[value]=n
+    matches=list(BLOCK.finditer(batch.label_text))
+    if not matches or len(matches)!=batch.label_text.count('^XA') or len(matches)!=batch.label_text.count('^XZ'):
+        raise ControlError('Las guías no contienen etiquetas completas.')
+    seen=Counter();output=[];cursor=0
+    for match in matches:
+        output.append(batch.label_text[cursor:match.start()]);block=match[0]
+        identifiers=label_identifiers(block)
+        if not identifiers:
+            if re.search(r'\^(?:FO|FD|GF)',block):raise ControlError('Una guía no tiene Venta, Pack ID ni Envío legibles.')
+            output.append(block);cursor=match.end();continue
+        priority={'Venta':0,'Pack ID':1,'Número de guía / Envío':2}
+        recognized=sorted([(kind,value) for kind,value in identifiers if value in index],key=lambda x:priority[x[0]])
+        if not recognized:raise ControlError('Esta guía no aparece en el control:\n'+'\n'.join(k+': '+v for k,v in identifiers))
+        _,value=recognized[0];n=index[value]
+        if seen[n]:raise ControlError('Hay dos guías para el mismo pedido:\n'+order_identity(batch.orders[n]))
+        original_number=re.findall(r'\^FX NUMERO_CONSECUTIVO (\d+)',block)
+        if original_number and any(int(v)!=n+1 for v in original_number):
+            raise ControlError('El consecutivo de la guía no coincide con su pedido:\n'+order_identity(batch.orders[n]))
+        data=' /'.join(f'{p.total}/{p.sku}' for p in batch.items if p.order_index==n)
+        block,_=insert_label_data(block,n+1,value,data)
+        output.append(block);seen[n]+=1;cursor=match.end()
+    output.append(batch.label_text[cursor:])
+    missing=[order_identity(o) for n,o in enumerate(batch.orders) if not seen[n]]
+    if missing:raise ControlError('Faltan guías para estos pedidos:\n'+'\n'.join(missing))
+    return ''.join(output)
+
+
+def short_description(text,limit=60):
+    if len(text)<=limit:return text
+    prefix=text[:limit-3]
+    if ' ' in prefix:prefix=prefix.rsplit(' ',1)[0]
+    return prefix.rstrip()+'...'
+
+
+def generate(batch,output_root,library):
+    pending=[p for p in batch.items if p.pending]
+    if pending:raise ControlError(f'Hay {len(pending)} productos pendientes de revisión. Confirma sus cantidades antes de generar.')
+    for p in batch.items:
+        if not re.fullmatch(r'[^\s^~\x00-\x1f]+',p.sku or ''):raise ControlError('SKU no admitido: '+str(p.sku))
+        if not isinstance(p.sold,int) or p.sold<=0 or not isinstance(p.multiplier,int) or p.multiplier<=0:
+            raise ControlError('La cantidad debe ser un entero positivo: '+p.sku)
+    text=transform(batch)  # Todas las guías se validan antes de publicar salidas.
+    root=Path(output_root);root.mkdir(parents=True,exist_ok=True)
+    name='Berserker_'+datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
+    counter=0
+    while True:
+        folder=root/(name+(f'_{counter:02d}' if counter else ''))
+        if not folder.exists():break
+        counter+=1
+    stage=Path(tempfile.mkdtemp(prefix='.berserker-',dir=root))
+    totals=batch.totals()
+    try:
+        copies=[]
+        for n,o in enumerate(batch.orders):
+            products=[]
+            for item in (i for i in batch.items if i.order_index==n):
+                products.append(replace(item.product,sku=item.sku,quantity=item.sold,description=short_description(item.product.description)))
+            copies.append(replace(o,products=products))
+        render_pdf(copies,stage/'Control_resumido.pdf')
+        (stage/'Etiqueta_de_envio.txt').write_text(text,encoding='utf-8',newline='')
+        # Los consecutivos son por familia de archivo dentro de la carpeta raíz.
+        for area in ('PT','ALMACEN'):
+            if totals[area]:
+                existing=[int(m[1]) for p in root.glob(f'*/{area}_*.ahk') if (m:=re.fullmatch(area+r'_(\d+)\.ahk',p.name))]
+                sequence=max(existing,default=0)+1
+                (stage/f'{area}_{sequence:03d}.ahk').write_text(ahk_text(totals[area]),encoding='utf-8-sig',newline='')
+        review=['BERSERKER '+VERSION,'Cantidades del control: unidades vendidas originales.',
+                'Guías y AHK: unidades vendidas multiplicadas por contenido confirmado.','']
+        for p in batch.items:
+            review.extend([order_identity(batch.orders[p.order_index]),
+                          f'{p.sku}: {p.sold} × {p.multiplier} = {p.total} | {p.area}',p.product.description,p.reason,''])
+        review.append('TOTALES POR ÁREA (Eshop no genera AHK)')
+        for area,rows in totals.items():
+            review.append(area);review.extend(f'{sku}\t{quantity}' for sku,quantity in rows.items())
+        (stage/'Revision.txt').write_text('\n'.join(review),encoding='utf-8')
+        stage.rename(folder)
+    except Exception:
+        shutil.rmtree(stage,ignore_errors=True);raise
+    return folder
+
+
+def export_copy(library,executable,destination,now=None):
+    executable=Path(executable);destination=Path(destination);destination.mkdir(parents=True,exist_ok=True)
+    if not executable.is_file():raise ControlError('No se encuentra el ejecutable que se debe incluir en la copia.')
+    now=now or datetime.now();n=int(library.data.get('copy_counter',0))+1
+    while True:
+        name=f'Es-todo-poderOSO-A{n:02d}-{now:%d-%y-%M}.zip';target=destination/name
+        if not target.exists():break
+        n+=1
+    data=dict(library.data);data['copy_counter']=n
+    fd,temp=tempfile.mkstemp(prefix='.copia-',suffix='.zip',dir=destination);os.close(fd)
+    try:
+        with zipfile.ZipFile(temp,'w',zipfile.ZIP_DEFLATED) as z:
+            z.write(executable,'Berserker.exe')
+            z.writestr('biblioteca.json',json.dumps(data,ensure_ascii=False,indent=2))
+            z.writestr('LEEME.txt','Extrae todo este ZIP a una carpeta. Abre Berserker.exe.\nLa biblioteca de esta carpeta contiene las modificaciones guardadas.\n')
+        # Modo exclusivo evita sobrescribir una copia creada al mismo tiempo.
+        with target.open('xb') as f,open(temp,'rb') as src:shutil.copyfileobj(src,f)
+        library.data['copy_counter']=n;library.save()
+    finally:Path(temp).unlink(missing_ok=True)
+    return target
