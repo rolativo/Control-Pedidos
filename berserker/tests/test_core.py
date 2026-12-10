@@ -26,7 +26,7 @@ def label(identifier,kind='Pack ID'):
 class CoreTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        self.root=Path(self.temp.name);self.lib=Library(self.root/'library.json')
+        self.root=Path(self.temp.name).resolve();self.lib=Library(self.root/'library.json')
         self.pdf=self.root/'control.pdf';self.txt=self.root/'guias.txt'
 
     def batch(self,products=None,orders=None):
@@ -218,7 +218,7 @@ class CoreTests(unittest.TestCase):
         again=generate(b,self.root/'output',self.lib)
         self.assertTrue(renamed.exists());self.assertNotEqual(folder,again)
         self.assertFalse(list(self.root.glob('Surtido Surtido*.zip')))
-        self.assertIn(str(renamed),(folder/'Revision.txt').read_text())
+        self.assertIn(str(renamed),(folder/'Revision.txt').read_text(encoding='utf-8'))
 
     def test_failed_generation_keeps_zip_and_rename_conflicts_preserve_existing_file(self):
         source,b=self.zip_batch();b.label_text=label('2000018999999999')
@@ -237,7 +237,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(folder.parent,downloads)
         self.assertTrue((folder/'Control_resumido.pdf').is_file());self.assertTrue(source.exists())
         self.assertIn('no se pudo',b.source_warning)
-        self.assertIn(b.source_warning,(folder/'Revision.txt').read_text())
+        self.assertIn(b.source_warning,(folder/'Revision.txt').read_text(encoding='utf-8'))
 
 
 if __name__=='__main__':unittest.main()

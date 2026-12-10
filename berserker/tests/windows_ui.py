@@ -18,7 +18,7 @@ def descendants(widget):
 
 
 with tempfile.TemporaryDirectory() as d:
-    folder=Path(d);lib=Library(folder/'library.json');pdf=folder/'control.pdf';txt=folder/'guias.txt'
+    folder=Path(d).resolve();lib=Library(folder/'library.json');pdf=folder/'control.pdf';txt=folder/'guias.txt'
     render_pdf([Order(pack_id='2000018000000001',products=[Product('TMPN',1,'Lanuevaperla 10 Toalla Pullman 60x40'),
                 Product('CTP',2,'5 Cobija Tilma 1.10 Kg'),Product('MT145X300LG-18',1,'Mantel Rectangular 300 X 150')])],pdf)
     txt.write_text(label('2000018000000001'),encoding='utf-8')
