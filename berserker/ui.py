@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image,ImageTk
 from berserker import VERSION
-from berserker.core import Library,AREAS,asset,load_batch,load_zip,generate,export_copy,rule_key,detect_multiplier
+from berserker.core import Library,AREAS,asset,load_batch,load_zip,generate,export_copy,rule_key,detect_multiplier,parse_multiplier,quantity_text,downloads_folder
 from control import ControlError,order_identity
 
 PAPER='#f7f6f0'; INK='#151515'; WHITE='#ffffff'; MUTED='#66655f'; GRAY='#e9e8e2'
@@ -98,7 +98,7 @@ class App:
                 item.area=self.library.area(item.sku)
                 rule=self.library.data['rules'].get(rule_key(item.product.sku,item.product.description))
                 if rule:
-                    item.multiplier=rule['multiplier'];item.reason='Regla guardada en biblioteca'
+                    item.multiplier=parse_multiplier(rule['multiplier']);item.reason='Regla guardada en biblioteca'
                 elif item.reason=='Regla guardada en biblioteca':
                     item.multiplier,item.reason=detect_multiplier(item.product.description)
             self.refresh()
@@ -161,7 +161,7 @@ class App:
         for i,item in enumerate(self.batch.items):
             if self.pending_only.get() and not item.pending:continue
             self.tree.insert('', 'end',iid=str(i),values=(f'{item.order_index+1:02d}',item.sku or '(sin SKU)',
-                item.sold if item.sold is not None else '—',item.multiplier or 'Confirmar',item.total if item.total is not None else '—',
+                item.sold if item.sold is not None else '—',quantity_text(item.multiplier) if item.multiplier is not None else 'Confirmar',quantity_text(item.total) if item.total is not None else '—',
                 'Eshop' if item.area=='ESHOP' else item.area,'REVISAR' if item.pending else 'LISTO'),tags=('pending',) if item.pending else ())
         totals=self.batch.totals();areas=' + '.join(a for a in ('PT','ALMACEN') if totals[a]) or '—'
         for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),areas,sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
@@ -178,16 +178,16 @@ class App:
         self.label(frame,item.product.description,11,wraplength=560).pack(anchor='w',pady=(12,3))
         self.label(frame,item.reason,10,fg=MUTED,wraplength=560).pack(anchor='w',pady=(0,15))
         values={}
-        for title,key,value in [('SKU','sku',item.sku or ''),('Unidades vendidas','sold',item.sold or ''),('Contenido por presentación','multiple',item.multiplier or '')]:
+        for title,key,value in [('SKU','sku',item.sku or ''),('Unidades vendidas (enteras)','sold',item.sold or ''),('Contenido por presentación (permite decimales)','multiple',quantity_text(item.multiplier) if item.multiplier is not None else '')]:
             self.label(frame,title,10,True).pack(anchor='w',pady=(8,3));v=tk.StringVar(value=str(value));entry=ttk.Entry(frame,textvariable=v,width=42)
             if key=='sku' and item.sku:entry.configure(state='readonly')
             entry.pack(fill='x');values[key]=v
-        self.label(frame,'Ubicación para el AHK',10,True).pack(anchor='w',pady=(8,3))
+        self.label(frame,'Ubicación: AHK para PT/ALMACEN · PDF para Eshop',10,True).pack(anchor='w',pady=(8,3))
         area=tk.StringVar(value=item.area);ttk.Combobox(frame,textvariable=area,values=AREAS,state='readonly').pack(fill='x')
         remember=tk.BooleanVar(value=True);ttk.Checkbutton(frame,text='Guardar la regla de cantidad para esta presentación',variable=remember).pack(anchor='w',pady=14)
         def save():
             try:
-                sold=int(values['sold'].get());multiple=int(values['multiple'].get());sku=values['sku'].get().strip()
+                sold=int(values['sold'].get());multiple=parse_multiplier(values['multiple'].get());sku=values['sku'].get().strip()
                 if sold<=0 or multiple<=0 or not sku:raise ValueError()
                 self.library.location(sku,area.get())
                 if remember.get():self.library.set_rule(item.product.sku,item.product.description,multiple,sku)
@@ -197,7 +197,7 @@ class App:
                     if remember.get() and rule_key(other.product.sku,other.product.description)==rule_key(item.product.sku,item.product.description):
                         other.multiplier=multiple;other.sku=sku;other.reason='Regla guardada en biblioteca'
                 dialog.destroy();self.refresh()
-            except ValueError:messagebox.showerror('Revisa los datos','Escribe SKU y cantidades enteras mayores que cero.',parent=dialog)
+            except ValueError:messagebox.showerror('Revisa los datos','Escribe un SKU, unidades vendidas enteras y contenido mayor que cero. El contenido acepta punto o coma decimal.',parent=dialog)
             except Exception as exc:self.error(exc)
         self.button(frame,'GUARDAR CORRECCIÓN',save,True).pack(anchor='e')
 
@@ -208,7 +208,7 @@ class App:
         for col,title in [('sku','SKU'),('quantity','TOTAL CALCULADO'),('area','ÁREA')]:tree.heading(col,text=title)
         tree.pack(fill='both',expand=True,padx=15,pady=15)
         for area,rows in self.batch.totals().items():
-            for sku,quantity in rows.items():tree.insert('','end',values=(sku,quantity,'Eshop (PDF)' if area=='ESHOP' else area))
+            for sku,quantity in rows.items():tree.insert('','end',values=(sku,quantity_text(quantity),'Eshop (PDF)' if area=='ESHOP' else area))
 
     def make_library(self):
         page=tk.Frame(self.main,bg=PAPER);self.pages['library']=page
@@ -239,7 +239,7 @@ class App:
         for sku,area in sorted(self.library.data['locations'].items()):
             if query in sku.casefold():self.locations.insert('','end',values=(sku,area))
         self.rules.delete(*self.rules.get_children())
-        for key,rule in self.library.data['rules'].items():self.rules.insert('','end',iid=key,values=(rule.get('sku') or '(sin SKU)',rule['description'],rule['multiplier']))
+        for key,rule in self.library.data['rules'].items():self.rules.insert('','end',iid=key,values=(rule.get('sku') or '(sin SKU)',rule['description'],quantity_text(parse_multiplier(rule['multiplier']))))
 
     def select_location(self,event=None):
         selected=self.locations.selection()
@@ -282,8 +282,13 @@ class App:
         pending=sum(p.pending for p in self.batch.items)
         if pending:
             self.pending_only.set(True);self.refresh();messagebox.showinfo('Revisar cantidades',f'Hay {pending} productos pendientes. Ábrelos con doble clic para confirmar sus cantidades.',parent=self.root);return
-        folder=filedialog.askdirectory(parent=self.root,title='Carpeta de salida',initialdir=str((self.zip or self.pdf).parent) if self.zip or self.pdf else str(Path.home()))
-        if folder:self.work(lambda:generate(copy.deepcopy(self.batch),Path(folder),self.library),'generate')
+        folder=filedialog.askdirectory(parent=self.root,title='Carpeta de salida',initialdir=str(downloads_folder()))
+        if folder:
+            snapshot=copy.deepcopy(self.batch)
+            def command():
+                result=generate(snapshot,Path(folder),self.library)
+                return result,snapshot.source_zip,snapshot.source_warning
+            self.work(command,'generate')
 
     def export(self):
         if self.busy:return
@@ -310,7 +315,11 @@ class App:
             if not ok:self.error(value)
             elif kind=='load':self.batch=value;self.result=None;self.open_button.configure(state='disabled');self.refresh()
             elif kind=='generate':
-                self.result=value;self.open_button.configure(state='normal');self.status.set('Archivos listos. '+str(value));open_path(value)
+                self.result,source_zip,warning=value
+                if source_zip:
+                    self.zip=source_zip;self.batch.source_zip=source_zip;self.pdf_name.set('ZIP: '+source_zip.name)
+                self.open_button.configure(state='normal');self.status.set('Archivos listos. '+str(self.result));open_path(self.result)
+                if warning:messagebox.showwarning('Archivos generados',warning,parent=self.root)
             elif kind=='copy':self.copy_status.set('Copia guardada: '+str(value));open_path(value.parent)
         except queue.Empty:pass
         self.root.after(100,self.poll)

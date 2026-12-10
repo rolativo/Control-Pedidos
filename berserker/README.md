@@ -8,6 +8,10 @@ Abre `Berserker.exe`. Selecciona el PDF de control y el TXT de guías, o un ZIP 
 
 La cantidad se calcula a partir de unidades vendidas por contenido indicado en la descripción completa. Las medidas y porcentajes no se usan como contenido. Pesos y descripciones ambiguas requieren confirmación. Las reglas se guardan por SKU y presentación.
 
+Las unidades vendidas siguen siendo enteras. El contenido por presentación admite decimales con punto o coma, por ejemplo `0.25` o `0,25`. Los cálculos y sumas usan decimales exactos; guías y AHK conservan la parte decimal y no agregan ceros innecesarios. Estas reglas también se conservan en la biblioteca y las copias portables.
+
+Al generar, el selector propone Descargas del usuario (incluidas ubicaciones redirigidas de Windows). Dentro se crea la carpeta `Berserker_...` como antes; puedes elegir otra ubicación. Al terminar correctamente, el ZIP original se renombra agregando `Surtido ` al principio, conservando su nombre y contenido. No repite el prefijo ni sobrescribe archivos existentes: si hay una colisión agrega un consecutivo. Si el proceso falla, conserva el nombre original. Si solo falla el renombrado, mantiene las salidas y muestra un aviso.
+
 Las guías muestran cantidades calculadas; el control conserva las unidades vendidas y limita las descripciones a 60 caracteres. La identificación se realiza por Venta, Pack ID o Envío. La numeración del pedido se comparte entre ambos documentos. Se conservan los campos de envío, códigos de barras y QR.
 
 ## Biblioteca

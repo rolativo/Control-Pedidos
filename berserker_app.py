@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tkinter as tk
 from berserker import VERSION
-from berserker.core import Library,load_batch,load_zip,generate,export_copy
+from berserker.core import Library,load_batch,load_zip,generate,export_copy,downloads_folder
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
                 if not args.salida:raise ValueError('Selecciona la carpeta de salida.')
                 result=export_copy(library,Path(sys.executable),args.salida)
             else:
-                if not args.salida or not (args.zip or (args.pdf and args.txt)):raise ValueError('Selecciona control PDF, guías TXT y carpeta de salida.')
+                if not (args.zip or (args.pdf and args.txt)):raise ValueError('Selecciona control PDF y guías TXT, o un ZIP.')
                 batch=load_zip(args.zip,library) if args.zip else load_batch(args.pdf,args.txt,library)
                 result=generate(batch,args.salida,library)
             if sys.stdout:print(str(result))
@@ -32,7 +32,7 @@ def main():
         root=tk.Tk();App(root,library);root.mainloop();return 0
     except Exception as exc:
         if args.sin_ventana:
-            folder=Path(args.salida or Path.home());folder.mkdir(parents=True,exist_ok=True)
+            folder=Path(args.salida) if args.salida else downloads_folder();folder.mkdir(parents=True,exist_ok=True)
             for n in range(1000):
                 log=folder/('Error_Berserker'+(f'_{n}' if n else '')+'.txt')
                 try:

@@ -1,11 +1,12 @@
 """Prueba de ventana real, corrección, biblioteca y generación sin enviar teclas."""
 from pathlib import Path
-import sys,tempfile,time,tkinter as tk
+import sys,tempfile,time,tkinter as tk,zipfile
+from decimal import Decimal
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from PIL import ImageGrab
 from control import Order,Product,render_pdf
-from berserker.core import Library,load_batch
+from berserker.core import Library,load_batch,downloads_folder,parse_multiplier,rule_key
 from berserker.ui import App
 from berserker.tests.test_core import label
 
@@ -34,16 +35,33 @@ with tempfile.TemporaryDirectory() as d:
         assert len(dialogs)==1
         dialog=dialogs[0];entries=[w for w in descendants(dialog) if w.winfo_class()=='TEntry']
         assert len(entries)==3
-        entries[2].insert(0,'1')
+        entries[2].insert(0,'0,25')
         save=next(w for w in descendants(dialog) if w.winfo_class()=='Button' and w.cget('text')=='GUARDAR CORRECCIÓN')
         save.invoke();root.update()
         assert not any(p.pending for p in app.batch.items)
         assert Library(lib.path).data['rules']
-        with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')),patch('berserker.ui.open_path'):
+        assert app.batch.items[2].total==Decimal('0.25')
+        assert parse_multiplier(Library(lib.path).data['rules'][rule_key('MT145X300LG-18','Mantel Rectangular 300 X 150')]['multiplier'])==Decimal('0.25')
+        with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')) as chooser,patch('berserker.ui.open_path'):
             app.generate();deadline=time.monotonic()+15
             while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
             assert not app.busy and app.result and (app.result/'Control_resumido.pdf').exists()
             assert len(list(app.result.glob('*.ahk')))==2
+            assert chooser.call_args.kwargs['initialdir']==str(downloads_folder())
+            assert '0.25/MT145X300LG-18' in (app.result/'Etiqueta_de_envio.txt').read_text(encoding='utf-8')
+        source=folder/'Etiqueta Original.zip'
+        with zipfile.ZipFile(source,'w') as archive:
+            archive.write(pdf,'control.pdf');archive.write(txt,'guias.txt')
+        with patch('berserker.ui.filedialog.askopenfilename',return_value=str(source)):
+            app.choose('zip');deadline=time.monotonic()+15
+            while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+            assert not app.busy and app.batch.source_zip==source
+        with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')),patch('berserker.ui.open_path'):
+            for attempt in range(2):
+                app.generate();deadline=time.monotonic()+15
+                while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+                assert not app.busy and app.zip.name=='Surtido Etiqueta Original.zip' and app.zip.is_file()
+                assert app.batch.source_zip==app.zip and not source.exists()
         for page in ('library','copies','process'):
             app.show_page(page);root.update();assert app.pages[page].winfo_ismapped()
         root.maxsize(2560,1600)

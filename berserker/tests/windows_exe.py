@@ -31,11 +31,29 @@ def main():
         with fitz.open(eshop) as document:
             text=''.join(p.get_text() for p in document)
         assert 'RTZ5' in text and 'TMPN' not in text and 'CTP' not in text
+        # El EXE real conserva decimales exactos y marca el ZIP solo al terminar.
+        lib.set_rule('TMPN','Lanuevaperla 10 Toalla Pullman 60x40','0,1')
+        lib.set_rule('RTZ5','1 Pieza Retazos','0.25')
+        source=root/'Etiqueta MercadoEnvios prueba.zip'
+        with zipfile.ZipFile(source,'w') as z:z.write(pdf,'control.pdf');z.write(txt,'guias.txt')
+        original=source.read_bytes();zipout=root/'salida_zip'
+        zipargs=[str(exe),'--sin-ventana','--zip',str(source),'--biblioteca',str(lib.path),'--salida',str(zipout)]
+        assert subprocess.run(zipargs,timeout=90).returncode==0
+        marked=source.with_name('Surtido '+source.name)
+        assert not source.exists() and marked.read_bytes()==original
+        zipfolder=next(p for p in zipout.iterdir() if p.is_dir())
+        labels=(zipfolder/'Etiqueta_de_envio.txt').read_text(encoding='utf-8')
+        assert '0.1/TMPN' in labels and '0.25/RTZ5' in labels
+        assert '["TMPN", "0.1"]' in next(zipfolder.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')
+        with fitz.open(next(zipfolder.glob('Eshop_*.pdf'))) as document:text=''.join(p.get_text() for p in document)
+        assert '0,25' in text
         # Cantidad incierta: debe registrar error y no publicar un conjunto.
         render_pdf([Order(pack_id='2000018000000001',products=[Product('RTZ5',1,'5 Kilos Retazos')])],pdf)
         bad=root/'pendientes';args[-1]=str(bad)
         failed=subprocess.run(args,timeout=90)
         assert failed.returncode==1 and list(bad.glob('Error_Berserker*.txt')) and not list(bad.glob('**/*.pdf'))
+        with zipfile.ZipFile(source,'w') as z:z.write(pdf,'control.pdf');z.write(txt,'guias.txt')
+        assert subprocess.run(zipargs,timeout=90).returncode==1 and source.exists()
         # Una copia de verdad contiene el EXE y la biblioteca actualizada.
         lib.location('PERSONALIZADO','ALMACEN')
         copy_result=subprocess.run([str(exe),'--sin-ventana','--biblioteca',str(lib.path),'--exportar-copia','--salida',str(root/'copias')],timeout=120)

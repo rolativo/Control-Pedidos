@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
@@ -16,11 +17,53 @@ import zipfile
 
 import fitz
 from control import ControlError, Order, Product, read_orders, render_pdf, order_identity, order_ids, register_fonts, wrap
-from etiquetas import BLOCK, FO_FIELD, ID_VALUE, insert_label_data, label_identifiers, read_zip
+from etiquetas import BLOCK, FO_FIELD, ID_VALUE, insert_label_data, label_identifiers, read_zip, rename_processed_zip
 from berserker import VERSION
 
 
 AREAS = ('PT','ALMACEN','ESHOP')
+
+
+def parse_multiplier(value):
+    """Decimal exacto: acepta punto o coma decimal, sin separadores de miles."""
+    text=(format(value,'f') if isinstance(value,Decimal) else str(value)).strip().replace(',','.')
+    if isinstance(value,bool) or not re.fullmatch(r'\d+(?:\.\d+)?',text):
+        raise ValueError('El contenido debe ser un número positivo; puedes usar punto o coma decimal.')
+    try:result=Decimal(text)
+    except InvalidOperation as exc:raise ValueError('Contenido no válido.') from exc
+    if not result.is_finite() or result<=0:
+        raise ValueError('El contenido debe ser mayor que cero.')
+    return result
+
+
+def quantity_text(value,grouped=False):
+    """Sin notación científica ni ceros decimales innecesarios."""
+    value=Decimal(str(value))
+    text=format(value,'f')
+    if '.' in text:text=text.rstrip('0').rstrip('.')
+    if not grouped:return text
+    integer,separator,fraction=text.partition('.')
+    integer=format(int(integer),',').replace(',','.')
+    return integer+(','+fraction if separator else '')
+
+
+def downloads_folder():
+    """Ubicación real de Descargas, incluso si Windows la redirigió."""
+    if sys.platform=='win32':
+        import ctypes
+        import uuid
+        pointer=ctypes.c_wchar_p()
+        identifier=(ctypes.c_byte*16).from_buffer_copy(uuid.UUID('374DE290-123F-4565-9164-39C4925E467B').bytes_le)
+        shell=ctypes.windll.shell32.SHGetKnownFolderPath
+        shell.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.c_void_p,ctypes.POINTER(ctypes.c_wchar_p)]
+        shell.restype=ctypes.c_long
+        free=ctypes.windll.ole32.CoTaskMemFree;free.argtypes=[ctypes.c_void_p];free.restype=None
+        try:
+            if shell(ctypes.byref(identifier),0,None,ctypes.byref(pointer))==0 and pointer.value:
+                return Path(pointer.value)
+        finally:
+            if pointer:free(ctypes.cast(pointer,ctypes.c_void_p))
+    return Path.home()/'Downloads'
 
 
 def asset(name):
@@ -50,9 +93,10 @@ class Library:
             self.data=json.loads((self.path if self.path.exists() else asset('biblioteca_inicial.json')).read_text(encoding='utf-8-sig'))
             if self.data.get('schema')!=1 or not isinstance(self.data.get('locations'),dict) or not isinstance(self.data.get('rules'),dict):
                 raise ValueError('estructura no reconocida')
-            if any(not isinstance(r,dict) or not isinstance(r.get('multiplier'),int) or r['multiplier']<=0
-                   or not isinstance(r.get('description'),str) for r in self.data['rules'].values()):
-                raise ValueError('hay reglas de cantidad no válidas')
+            for rule in self.data['rules'].values():
+                if not isinstance(rule,dict) or not isinstance(rule.get('description'),str):
+                    raise ValueError('hay reglas de cantidad no válidas')
+                parse_multiplier(rule.get('multiplier'))
             if any(v not in AREAS for v in self.data['locations'].values()):
                 raise ValueError('hay ubicaciones distintas de PT, ALMACEN y Eshop')
         except (ValueError,OSError) as exc:
@@ -78,10 +122,11 @@ class Library:
         self.data['locations'][sku]=area; self.save()
 
     def set_rule(self,sku,description,multiplier,corrected_sku=None):
-        if not isinstance(multiplier,int) or multiplier<=0:
-            raise ControlError('El contenido por presentación debe ser un entero mayor que cero.')
+        try:multiplier=parse_multiplier(multiplier)
+        except ValueError as exc:raise ControlError(str(exc)) from exc
         self.data['rules'][rule_key(sku,description)]={'sku':sku,'description':description,
-                            'multiplier':multiplier,'corrected_sku':corrected_sku or sku}
+                            'multiplier':int(multiplier) if multiplier==multiplier.to_integral_value() else quantity_text(multiplier),
+                            'corrected_sku':corrected_sku or sku}
         self.save()
 
 
@@ -90,9 +135,9 @@ def detect_multiplier(description):
     # El número debe preceder una unidad de contenido o un nombre de producto.
     nouns=r'(?:piezas?|pzs?\.?|unidad(?:es)?|toallas?|servilletas?|sabanas?|protector(?:es)?|fundas?|mantel(?:es)?|caminos?|cubre\s*almohadas?|cobijas?|batas?|pares?|par|juegos?|cojines?|almohadas?|cortinas?|sabanillas?)\b'
     dimensions=[m.span() for m in re.finditer(r'\b\d+(?:[.,]\d+)?\s*[x×]\s*\d+(?:[.,]\d+)?(?:\s*[x×]\s*\d+(?:[.,]\d+)?)?',text)]
-    values={int(m[1]) for m in re.finditer(r'(?<![\d.,x×/-])(\d+)\s+'+nouns,text)
-            if int(m[1])>0 and not any(a<=m.start(1)<b for a,b in dimensions)}
-    values.update(int(m[1]) for m in re.finditer(r'\b(?:pack|paquete|lote)\s+(?:(?:de|con)\s+)?(\d+)\s*$',text) if int(m[1])>0)
+    values={Decimal(m[1].replace(',','.')) for m in re.finditer(r'(?<![\d.,x×/-])(\d+(?:[.,]\d+)?)\s+'+nouns,text)
+            if Decimal(m[1].replace(',','.'))>0 and not any(a<=m.start(1)<b for a,b in dimensions)}
+    values.update(Decimal(m[1].replace(',','.')) for m in re.finditer(r'\b(?:pack|paquete|lote)\s+(?:(?:de|con)\s+)?(\d+(?:[.,]\d+)?)\s*$',text) if Decimal(m[1].replace(',','.'))>0)
     if len(values)==1:
         return values.pop(),'Cantidad indicada en la descripción'
     if len(values)>1:
@@ -108,14 +153,14 @@ class Item:
     product_index:int
     product:Product
     sku:str|None
-    multiplier:int|None
+    multiplier:Decimal|int|None
     area:str
     reason:str
     sold:int|None
 
     @property
     def total(self):
-        return self.sold*self.multiplier if self.sold is not None and self.multiplier is not None else None
+        return self.sold*parse_multiplier(self.multiplier) if self.sold is not None and self.multiplier is not None else None
 
     @property
     def pending(self):
@@ -129,6 +174,8 @@ class Batch:
     label_text:str
     source_name:str
     original_pages:int
+    source_zip:Path|None=None
+    source_warning:str=''
 
     def totals(self):
         result={a:defaultdict(int) for a in AREAS}
@@ -220,7 +267,7 @@ def load_batch(pdf,txt,library,source_name=None):
             rule=library.data['rules'].get(rule_key(p.sku,p.description))
             sku=p.sku
             if rule:
-                multiplier=rule['multiplier'];sku=rule.get('corrected_sku') or sku;reason='Regla guardada en biblioteca'
+                multiplier=parse_multiplier(rule['multiplier']);sku=rule.get('corrected_sku') or sku;reason='Regla guardada en biblioteca'
             items.append(Item(i,j,p,sku,multiplier,library.area(sku),reason,p.quantity))
     return Batch(orders,items,text,source_name or Path(pdf).stem,pages)
 
@@ -229,12 +276,14 @@ def load_zip(source,library):
     pdf,txt,_=read_zip(Path(source))
     with tempfile.TemporaryDirectory() as tmp:
         p=Path(tmp)/'control.pdf';t=Path(tmp)/'guias.txt';p.write_bytes(pdf);t.write_bytes(txt)
-        return load_batch(p,t,library,Path(source).stem)
+        batch=load_batch(p,t,library,Path(source).stem)
+        batch.source_zip=Path(source).resolve()
+        return batch
 
 
 def ahk_text(rows):
     def quote(s):return '"'+str(s).replace('`','``').replace('"','""')+'"'
-    values='\r\n'.join('filas.Push(['+quote(sku)+', '+quote(quantity)+'])' for sku,quantity in sorted(rows.items()))
+    values='\r\n'.join('filas.Push(['+quote(sku)+', '+quote(quantity_text(quantity))+'])' for sku,quantity in sorted(rows.items()))
     return '''#NoEnv
 #SingleInstance Force
 SendMode Input
@@ -308,7 +357,7 @@ def transform(batch):
         original_number=re.findall(r'\^FX NUMERO_CONSECUTIVO (\d+)',block)
         if original_number and any(int(v)!=n+1 for v in original_number):
             raise ControlError('El consecutivo de la guía no coincide con su pedido:\n'+order_identity(batch.orders[n]))
-        data=' /'.join(f'{p.total}/{p.sku}' for p in batch.items if p.order_index==n)
+        data=' /'.join(f'{quantity_text(p.total)}/{p.sku}' for p in batch.items if p.order_index==n)
         block,_=insert_label_data(block,n+1,value,data)
         output.append(block);seen[n]+=1;cursor=match.end()
     output.append(batch.label_text[cursor:])
@@ -343,7 +392,7 @@ def render_eshop(batch,destination):
         pdf.setFont('Control',8);pdf.drawRightString(right,height-46,datetime.now().strftime('%d/%m/%Y %H:%M'))
         pdf.drawRightString(right,height-62,'Berserker '+VERSION)
         pdf.setFont('Control',9)
-        total=f"{sum(totals.values()):,}".replace(',','.')
+        total=quantity_text(sum(totals.values()),grouped=True)
         pdf.drawString(left,height-88,f'{len(totals)} SKU | Cantidad calculada total: {total}')
         pdf.setFillColorRGB(.92,.92,.92);pdf.rect(left,height-119,right-left,22,fill=1,stroke=0)
         pdf.setFillColorRGB(0,0,0);pdf.setFont('ControlBold',8)
@@ -359,7 +408,7 @@ def render_eshop(batch,destination):
         description=[]
         for (title,multiplier),sold in details[sku].items():
             description.extend(wrap(short_description(title),right-left-235,'Control',8))
-            description.append(f'{sold} × {multiplier} = {sold*multiplier}')
+            description.append(f'{sold} × {quantity_text(multiplier,grouped=True)} = {quantity_text(sold*parse_multiplier(multiplier),grouped=True)}')
         sku_lines=wrap(sku,148,'ControlBold',10)
         remaining=description[:]
         first=True
@@ -373,7 +422,7 @@ def render_eshop(batch,destination):
             pdf.setFillColorRGB(0,0,0);pdf.setFont('ControlBold',10)
             for i,line in enumerate(sku_lines):pdf.drawString(left+7,y-i*12,line)
             pdf.setFont('ControlBold',13)
-            pdf.drawRightString(right-7,y,f'{quantity:,}'.replace(',','.') if first else '(continúa)')
+            pdf.drawRightString(right-7,y,quantity_text(quantity,grouped=True) if first else '(continúa)')
             pdf.setFont('Control',8)
             for i,line in enumerate(lines):pdf.drawString(left+166,y-i*10,line)
             y-=row_height;pdf.setStrokeColorRGB(.75,.75,.75);pdf.setLineWidth(.4);pdf.line(left,y+6,right,y+6)
@@ -387,10 +436,12 @@ def generate(batch,output_root,library):
     if pending:raise ControlError(f'Hay {len(pending)} productos pendientes de revisión. Confirma sus cantidades antes de generar.')
     for p in batch.items:
         if not re.fullmatch(r'[^\s^~\x00-\x1f]+',p.sku or ''):raise ControlError('SKU no admitido: '+str(p.sku))
-        if not isinstance(p.sold,int) or p.sold<=0 or not isinstance(p.multiplier,int) or p.multiplier<=0:
-            raise ControlError('La cantidad debe ser un entero positivo: '+p.sku)
+        if type(p.sold) is not int or p.sold<=0:
+            raise ControlError('Las unidades vendidas deben ser un entero positivo: '+p.sku)
+        try:p.multiplier=parse_multiplier(p.multiplier)
+        except ValueError as exc:raise ControlError(f'{p.sku}: {exc}') from exc
     text=transform(batch)  # Todas las guías se validan antes de publicar salidas.
-    root=Path(output_root);root.mkdir(parents=True,exist_ok=True)
+    root=Path(output_root) if output_root is not None else downloads_folder();root.mkdir(parents=True,exist_ok=True)
     name='Berserker_'+datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
     counter=0
     while True:
@@ -422,14 +473,23 @@ def generate(batch,output_root,library):
                 'Guías, AHK y PDF Eshop: unidades vendidas multiplicadas por contenido confirmado.','']
         for p in batch.items:
             review.extend([order_identity(batch.orders[p.order_index]),
-                          f'{p.sku}: {p.sold} × {p.multiplier} = {p.total} | {p.area}',p.product.description,p.reason,''])
+                          f'{p.sku}: {p.sold} × {quantity_text(p.multiplier)} = {quantity_text(p.total)} | {p.area}',p.product.description,p.reason,''])
         review.append('TOTALES POR ÁREA (Eshop genera PDF; PT y ALMACEN generan AHK)')
         for area,rows in totals.items():
-            review.append(area);review.extend(f'{sku}\t{quantity}' for sku,quantity in rows.items())
+            review.append(area);review.extend(f'{sku}\t{quantity_text(quantity)}' for sku,quantity in rows.items())
         (stage/'Revision.txt').write_text('\n'.join(review),encoding='utf-8')
         stage.rename(folder)
     except Exception:
         shutil.rmtree(stage,ignore_errors=True);raise
+    batch.source_warning=''
+    if batch.source_zip:
+        try:batch.source_zip=rename_processed_zip(batch.source_zip)
+        except OSError:
+            batch.source_warning='Los archivos se generaron correctamente, pero no se pudo agregar Surtido al nombre del ZIP. El original conserva su nombre.'
+        try:
+            with (folder/'Revision.txt').open('a',encoding='utf-8') as stream:
+                stream.write('\n\nZIP ORIGINAL\n'+str(batch.source_zip)+'\n'+batch.source_warning)
+        except OSError:pass
     return folder
 
 

@@ -1,15 +1,17 @@
 from collections import Counter
 from datetime import datetime
+from decimal import Decimal
 import json
 from pathlib import Path
 import re
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 from control import Order,Product,render_pdf,read_orders,ControlError
 from etiquetas import BLOCK
-from berserker.core import Library,detect_multiplier,load_batch,generate,export_copy,read_control
+from berserker.core import Library,detect_multiplier,load_batch,load_zip,generate,export_copy,read_control,parse_multiplier,quantity_text,rule_key
 
 
 def label(identifier,kind='Pack ID'):
@@ -158,6 +160,84 @@ class CoreTests(unittest.TestCase):
         second=generate(b,self.root/'output',self.lib);third=generate(b,self.root/'output',self.lib)
         self.assertTrue((second/'Eshop_001.pdf').exists());self.assertTrue((third/'Eshop_002.pdf').exists())
         self.assertFalse(list(second.glob('*.ahk')))
+
+    def test_decimals_are_exact_and_survive_library_reload_and_portable_export(self):
+        products=[Product('TMPN',1,'Toalla presentación A'),Product('TMPN',1,'Toalla presentación B'),
+                  Product('CTP',3,'Cobija presentación'),Product('RTZ5',3,'Retazo presentación')]
+        for p,value in zip(products,('0,1','0.2','1.25','0,1')):
+            self.lib.set_rule(p.sku,p.description,value)
+        self.lib=Library(self.lib.path)
+        b=self.batch(products)
+        folder=generate(b,self.root/'output',self.lib)
+        self.assertEqual(b.totals()['PT']['TMPN'],Decimal('0.3'))
+        pt=next(folder.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')
+        warehouse=next(folder.glob('ALMACEN_*.ahk')).read_text(encoding='utf-8-sig')
+        self.assertIn('["TMPN", "0.3"]',pt);self.assertIn('["CTP", "3.75"]',warehouse)
+        labels=(folder/'Etiqueta_de_envio.txt').read_text(encoding='utf-8')
+        for value in ('0.1/TMPN','0.2/TMPN','3.75/CTP','0.3/RTZ5'):self.assertIn(value,labels)
+        self.assertNotIn('00000000000000004',labels+pt+warehouse)
+        parsed,_=read_control(folder/'Control_resumido.pdf')
+        self.assertEqual([p.quantity for o in parsed for p in o.products],[1,1,3,3])
+        import fitz
+        with fitz.open(next(folder.glob('Eshop_*.pdf'))) as pdf:text=''.join(p.get_text() for p in pdf)
+        self.assertIn('3 × 0,1 = 0,3',text)
+        exe=self.root/'Berserker.exe';exe.write_bytes(b'MZ-test')
+        copy=export_copy(self.lib,exe,self.root/'copies')
+        with zipfile.ZipFile(copy) as z:
+            portable=self.root/'portable.json';portable.write_bytes(z.read('biblioteca.json'))
+        reloaded=Library(portable)
+        self.assertEqual(parse_multiplier(reloaded.data['rules'][rule_key('TMPN','Toalla presentación A')]['multiplier']),Decimal('0.1'))
+
+    def test_decimal_input_rejects_invalid_values_and_sales_remain_integer(self):
+        for value in ('0','-1','NaN','Infinity','1,2.3','1e5',True):
+            with self.subTest(value=value),self.assertRaises(ValueError):parse_multiplier(value)
+        for value in ('0.25','0,25',Decimal('0.25')):self.assertEqual(parse_multiplier(value),Decimal('0.25'))
+        self.assertEqual(quantity_text(Decimal('1E-7')),'0.0000001')
+        self.assertEqual(quantity_text(Decimal('1000.2500'),grouped=True),'1.000,25')
+        self.assertEqual(detect_multiplier('Pack de 2,5')[0],Decimal('2.5'))
+        self.assertEqual(detect_multiplier('0.5 Piezas de prueba')[0],Decimal('0.5'))
+        self.assertIsNone(detect_multiplier('2.5 Kilos Retazos')[0])
+        b=self.batch();b.items[0].sold=Decimal('1.5')
+        with self.assertRaisesRegex(ControlError,'unidades vendidas'):generate(b,self.root/'output',self.lib)
+        self.assertFalse((self.root/'output').exists())
+
+    def zip_batch(self,name='Etiqueta MercadoEnvios original.zip'):
+        self.batch()
+        source=self.root/name
+        with zipfile.ZipFile(source,'w') as z:
+            z.write(self.pdf,'control.pdf');z.write(self.txt,'guias.txt')
+        return source,load_zip(source,self.lib)
+
+    def test_zip_renames_only_after_success_preserves_bytes_and_never_repeats_prefix(self):
+        source,b=self.zip_batch();original=source.read_bytes()
+        self.assertTrue(source.exists())
+        folder=generate(b,self.root/'output',self.lib)
+        renamed=source.with_name('Surtido '+source.name)
+        self.assertFalse(source.exists());self.assertEqual(renamed.read_bytes(),original)
+        self.assertEqual(b.source_zip,renamed)
+        again=generate(b,self.root/'output',self.lib)
+        self.assertTrue(renamed.exists());self.assertNotEqual(folder,again)
+        self.assertFalse(list(self.root.glob('Surtido Surtido*.zip')))
+        self.assertIn(str(renamed),(folder/'Revision.txt').read_text())
+
+    def test_failed_generation_keeps_zip_and_rename_conflicts_preserve_existing_file(self):
+        source,b=self.zip_batch();b.label_text=label('2000018999999999')
+        with self.assertRaises(ControlError):generate(b,self.root/'output',self.lib)
+        self.assertTrue(source.exists());self.assertFalse((self.root/('Surtido '+source.name)).exists())
+        b=load_zip(source,self.lib)
+        conflict=source.with_name('Surtido '+source.name);conflict.write_bytes(b'no sobrescribir')
+        generate(b,self.root/'output',self.lib)
+        self.assertEqual(conflict.read_bytes(),b'no sobrescribir')
+        self.assertEqual(b.source_zip.name,'Surtido '+source.stem+' (2).zip')
+
+    def test_rename_failure_warns_but_keeps_generated_files_and_downloads_is_default(self):
+        source,b=self.zip_batch();downloads=self.root/'Downloads'
+        with patch('berserker.core.downloads_folder',return_value=downloads),patch('berserker.core.rename_processed_zip',side_effect=PermissionError('en uso')):
+            folder=generate(b,None,self.lib)
+        self.assertEqual(folder.parent,downloads)
+        self.assertTrue((folder/'Control_resumido.pdf').is_file());self.assertTrue(source.exists())
+        self.assertIn('no se pudo',b.source_warning)
+        self.assertIn(b.source_warning,(folder/'Revision.txt').read_text())
 
 
 if __name__=='__main__':unittest.main()
