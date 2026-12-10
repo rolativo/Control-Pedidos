@@ -20,9 +20,10 @@ Los cambios se conservan al reiniciar. En una instalación normal la biblioteca 
 
 - `Control_resumido.pdf` y `Etiqueta_de_envio.txt`.
 - `PT_001.ahk` y/o `ALMACEN_001.ahk`, solo cuando el área contiene productos. Los consecutivos evitan sobrescribir otros archivos de cada familia en la carpeta de salida.
+- `Eshop_001.pdf`, cuando haya productos Eshop: SKU agrupados, total calculado y presentaciones con su cálculo.
 - `Revision.txt`, con cantidades originales, multiplicadores, totales y área.
 
-Eshop permanece en guías y control, pero no genera AHK. Los archivos AHK son compatibles con AutoHotkey v1, incluyen SKU y cantidad mediante F5, avanzan automáticamente, pausan con F12 y terminan con Pause. No incluyen F11 ni precios. Generarlos no los ejecuta.
+Eshop permanece en guías y control y genera un resumen PDF independiente cuando hay productos de esa área. No genera AHK. Los archivos AHK son compatibles con AutoHotkey v1, incluyen SKU y cantidad mediante F5, avanzan automáticamente, pausan con F12 y terminan con Pause. No incluyen F11 ni precios. Generarlos no los ejecuta.
 
 ## Copias actualizadas
 

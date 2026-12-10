@@ -135,7 +135,7 @@ class App:
         y.pack(side='right',fill='y');self.tree.pack(fill='both',expand=True)
         self.tree.tag_configure('pending',background='#deddd4')
         self.tree.bind('<Double-1>',lambda event:self.edit_selected())
-        self.label(body,'Doble clic para corregir. Eshop permanece en guías y control; SKU nuevos → PT.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(9,0))
+        self.label(body,'Doble clic para corregir. Eshop → PDF propio · SKU nuevos → PT.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(9,0))
         self.bottom=tk.Frame(page,bg=PAPER);self.bottom.pack(side='bottom',fill='x',pady=(17,0),before=review)
         self.status=tk.StringVar(value='Selecciona el PDF y el TXT, o abre el ZIP descargado.')
         self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=300 if self.compact else 520).pack(side='left',fill='x',expand=True)
@@ -208,7 +208,7 @@ class App:
         for col,title in [('sku','SKU'),('quantity','TOTAL CALCULADO'),('area','ÁREA')]:tree.heading(col,text=title)
         tree.pack(fill='both',expand=True,padx=15,pady=15)
         for area,rows in self.batch.totals().items():
-            for sku,quantity in rows.items():tree.insert('','end',values=(sku,quantity,'Eshop (sin AHK)' if area=='ESHOP' else area))
+            for sku,quantity in rows.items():tree.insert('','end',values=(sku,quantity,'Eshop (PDF)' if area=='ESHOP' else area))
 
     def make_library(self):
         page=tk.Frame(self.main,bg=PAPER);self.pages['library']=page
@@ -225,7 +225,7 @@ class App:
         self.label(edit,'SKU',9,True).grid(row=0,column=0,sticky='w');ttk.Entry(edit,textvariable=self.location_sku,width=30).grid(row=1,column=0,padx=(0,12))
         self.label(edit,'Ubicación',9,True).grid(row=0,column=1,sticky='w');ttk.Combobox(edit,textvariable=self.location_area,values=AREAS,state='readonly',width=15).grid(row=1,column=1,padx=(0,12))
         self.button(edit,'GUARDAR',self.save_location,True).grid(row=1,column=2,padx=(0,8));self.button(edit,'ELIMINAR',self.delete_location).grid(row=1,column=3)
-        self.label(locations,'SKU sin ubicación → PT. Eshop no se incluye en los archivos AHK.',9,fg=MUTED).pack(anchor='w')
+        self.label(locations,'SKU sin ubicación → PT. Eshop se entrega en un PDF independiente.',9,fg=MUTED).pack(anchor='w')
         self.rules=ttk.Treeview(rules,columns=('sku','description','multiple'),show='headings')
         for col,title,width in [('sku','SKU',140),('description','PRESENTACIÓN',500),('multiple','CONTENIDO',90)]:self.rules.heading(col,text=title);self.rules.column(col,width=width)
         self.rules.pack(fill='both',expand=True)

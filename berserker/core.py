@@ -15,7 +15,7 @@ import unicodedata
 import zipfile
 
 import fitz
-from control import ControlError, Order, Product, read_orders, render_pdf, order_identity, order_ids
+from control import ControlError, Order, Product, read_orders, render_pdf, order_identity, order_ids, register_fonts, wrap
 from etiquetas import BLOCK, FO_FIELD, ID_VALUE, insert_label_data, label_identifiers, read_zip
 from berserker import VERSION
 
@@ -324,6 +324,63 @@ def short_description(text,limit=60):
     return prefix.rstrip()+'...'
 
 
+def render_eshop(batch,destination):
+    """Resumen de Eshop por SKU: conserva los cálculos de cada presentación."""
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4
+    register_fonts()
+    totals=batch.totals()['ESHOP']
+    details=defaultdict(lambda:defaultdict(int))
+    for item in batch.items:
+        if item.area=='ESHOP':
+            details[item.sku.strip().upper()][(item.product.description,item.multiplier)]+=item.sold
+    width,height=A4;left,right=31,width-31;page=1
+    pdf=canvas.Canvas(str(destination),pagesize=A4,pageCompression=1)
+    pdf.setTitle('Eshop - Resumen de mercancía');pdf.setAuthor('Berserker')
+    def header():
+        pdf.setFillColorRGB(0,0,0);pdf.setFont('ControlBold',25);pdf.drawString(left,height-48,'ESHOP')
+        pdf.setFont('Control',10);pdf.drawString(left,height-65,'Resumen de mercancía por SKU')
+        pdf.setFont('Control',8);pdf.drawRightString(right,height-46,datetime.now().strftime('%d/%m/%Y %H:%M'))
+        pdf.drawRightString(right,height-62,'Berserker '+VERSION)
+        pdf.setFont('Control',9)
+        total=f"{sum(totals.values()):,}".replace(',','.')
+        pdf.drawString(left,height-88,f'{len(totals)} SKU | Cantidad calculada total: {total}')
+        pdf.setFillColorRGB(.92,.92,.92);pdf.rect(left,height-119,right-left,22,fill=1,stroke=0)
+        pdf.setFillColorRGB(0,0,0);pdf.setFont('ControlBold',8)
+        pdf.drawString(left+7,height-111,'SKU');pdf.drawString(left+166,height-111,'PRESENTACIÓN Y CÁLCULO')
+        pdf.drawRightString(right-7,height-111,'TOTAL')
+        return height-135
+    def footer():
+        pdf.setFont('Control',7);pdf.setFillColorRGB(.3,.3,.3)
+        pdf.drawString(left,20,'Cantidades calculadas con las reglas confirmadas del control.')
+        pdf.drawRightString(right,20,f'Página {page}')
+    y=header()
+    for sku,quantity in totals.items():
+        description=[]
+        for (title,multiplier),sold in details[sku].items():
+            description.extend(wrap(short_description(title),right-left-235,'Control',8))
+            description.append(f'{sold} × {multiplier} = {sold*multiplier}')
+        sku_lines=wrap(sku,148,'ControlBold',10)
+        remaining=description[:]
+        first=True
+        while remaining or first:
+            required=max(len(sku_lines)*12,min(len(remaining),4)*10)+14
+            if y-required<43:
+                footer();pdf.showPage();page+=1;y=header()
+            available=max(1,int((y-50)/10))
+            lines=remaining[:available];remaining=remaining[available:]
+            row_height=max(len(sku_lines)*12,len(lines)*10)+14
+            pdf.setFillColorRGB(0,0,0);pdf.setFont('ControlBold',10)
+            for i,line in enumerate(sku_lines):pdf.drawString(left+7,y-i*12,line)
+            pdf.setFont('ControlBold',13)
+            pdf.drawRightString(right-7,y,f'{quantity:,}'.replace(',','.') if first else '(continúa)')
+            pdf.setFont('Control',8)
+            for i,line in enumerate(lines):pdf.drawString(left+166,y-i*10,line)
+            y-=row_height;pdf.setStrokeColorRGB(.75,.75,.75);pdf.setLineWidth(.4);pdf.line(left,y+6,right,y+6)
+            first=False
+    footer();pdf.save()
+
+
 def generate(batch,output_root,library):
     pending=[p for p in batch.items if p.pending]
     if pending:raise ControlError(f'Hay {len(pending)} productos pendientes de revisión. Confirma sus cantidades antes de generar.')
@@ -356,12 +413,16 @@ def generate(batch,output_root,library):
                 existing=[int(m[1]) for p in root.glob(f'*/{area}_*.ahk') if (m:=re.fullmatch(area+r'_(\d+)\.ahk',p.name))]
                 sequence=max(existing,default=0)+1
                 (stage/f'{area}_{sequence:03d}.ahk').write_text(ahk_text(totals[area]),encoding='utf-8-sig',newline='')
+        if totals['ESHOP']:
+            existing=[int(m[1]) for p in root.glob('*/Eshop_*.pdf') if (m:=re.fullmatch(r'Eshop_(\d+)\.pdf',p.name))]
+            sequence=max(existing,default=0)+1
+            render_eshop(batch,stage/f'Eshop_{sequence:03d}.pdf')
         review=['BERSERKER '+VERSION,'Cantidades del control: unidades vendidas originales.',
-                'Guías y AHK: unidades vendidas multiplicadas por contenido confirmado.','']
+                'Guías, AHK y PDF Eshop: unidades vendidas multiplicadas por contenido confirmado.','']
         for p in batch.items:
             review.extend([order_identity(batch.orders[p.order_index]),
                           f'{p.sku}: {p.sold} × {p.multiplier} = {p.total} | {p.area}',p.product.description,p.reason,''])
-        review.append('TOTALES POR ÁREA (Eshop no genera AHK)')
+        review.append('TOTALES POR ÁREA (Eshop genera PDF; PT y ALMACEN generan AHK)')
         for area,rows in totals.items():
             review.append(area);review.extend(f'{sku}\t{quantity}' for sku,quantity in rows.items())
         (stage/'Revision.txt').write_text('\n'.join(review),encoding='utf-8')

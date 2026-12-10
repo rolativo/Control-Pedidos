@@ -26,6 +26,11 @@ def main():
         assert 'F11' not in pt+warehouse and 'RTZ5' not in pt+warehouse
         assert '["TMPN", "10"]' in pt and '["TMFRO", "30"]' in pt and '["CTP", "10"]' in warehouse
         assert (folder/'Control_resumido.pdf').exists()
+        import fitz
+        eshop=next(folder.glob('Eshop_*.pdf'))
+        with fitz.open(eshop) as document:
+            text=''.join(p.get_text() for p in document)
+        assert 'RTZ5' in text and 'TMPN' not in text and 'CTP' not in text
         # Cantidad incierta: debe registrar error y no publicar un conjunto.
         render_pdf([Order(pack_id='2000018000000001',products=[Product('RTZ5',1,'5 Kilos Retazos')])],pdf)
         bad=root/'pendientes';args[-1]=str(bad)

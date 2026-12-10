@@ -139,5 +139,25 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(second.name,'Es-todo-poderOSO-A02-10-26-22.zip')
         self.assertTrue(output.exists())
 
+    def test_eshop_pdf_groups_only_its_skus_with_multiplied_totals(self):
+        import fitz
+        b=self.batch([Product('RTZ5',2,'10 Piezas de retazos'),Product('RTZ5',3,'5 Piezas de retazos'),
+                      Product('CMQSAC',1,'2 Protectores'),Product('CTP',2,'5 Cobija'),Product('TMPN',1,'10 Toalla')])
+        folder=generate(b,self.root/'output',self.lib)
+        pdfs=list(folder.glob('Eshop_*.pdf'));self.assertEqual(len(pdfs),1)
+        with fitz.open(pdfs[0]) as pdf:text=''.join(p.get_text() for p in pdf)
+        self.assertEqual(text.count('RTZ5'),1)
+        for value in ('CMQSAC','35','2 × 10 = 20','3 × 5 = 15'):self.assertIn(value,text)
+        self.assertNotIn('TMPN',text);self.assertNotIn('CTP',text)
+        for ahk in folder.glob('*.ahk'):self.assertNotIn('RTZ5',ahk.read_text(encoding='utf-8-sig'))
+
+    def test_eshop_pdf_is_absent_for_empty_area_and_sequences_preserve_previous_reports(self):
+        b=self.batch();first=generate(b,self.root/'output',self.lib)
+        self.assertFalse(list(first.glob('Eshop_*.pdf')))
+        b=self.batch([Product('RTZ5',1,'1 Pieza Retazos')])
+        second=generate(b,self.root/'output',self.lib);third=generate(b,self.root/'output',self.lib)
+        self.assertTrue((second/'Eshop_001.pdf').exists());self.assertTrue((third/'Eshop_002.pdf').exists())
+        self.assertFalse(list(second.glob('*.ahk')))
+
 
 if __name__=='__main__':unittest.main()
