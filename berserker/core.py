@@ -377,6 +377,7 @@ def render_eshop(batch,destination):
             pdf.setFont('Control',8)
             for i,line in enumerate(lines):pdf.drawString(left+166,y-i*10,line)
             y-=row_height;pdf.setStrokeColorRGB(.75,.75,.75);pdf.setLineWidth(.4);pdf.line(left,y+6,right,y+6)
+            y-=8
             first=False
     footer();pdf.save()
 
