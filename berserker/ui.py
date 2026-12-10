@@ -26,7 +26,11 @@ class App:
     def __init__(self,root,library=None):
         self.root=root; self.library=library or Library();self.batch=None;self.result=None
         self.pdf=None;self.txt=None;self.zip=None;self.busy=False;self.events=queue.Queue()
-        root.title('Berserker');root.geometry('1280x860');root.minsize(1100,760);root.configure(bg=PAPER)
+        root.title('Berserker')
+        screen_w,screen_h=root.winfo_screenwidth(),root.winfo_screenheight()
+        self.compact=screen_h<900 or screen_w<1200
+        width=min(1280,max(900,screen_w-40));height=min(860,max(620,screen_h-100))
+        root.geometry(f'{width}x{height}+20+10');root.minsize(min(1100,width),min(760,height));root.configure(bg=PAPER)
         style=ttk.Style(root);style.theme_use('clam')
         style.configure('.',font=('Segoe UI',10),background=PAPER,foreground=INK)
         style.configure('Treeview',background=WHITE,fieldbackground=WHITE,foreground=INK,rowheight=29,borderwidth=0)
@@ -40,22 +44,22 @@ class App:
         self.icon=ImageTk.PhotoImage(Image.open(asset('manga.png')).resize((64,114)))
         root.iconphoto(True,self.icon)
         if sys.platform=='win32':root.iconbitmap(str(asset('berserker.ico')))
-        self.side=tk.Frame(root,bg=INK,width=218);self.side.pack(side='left',fill='y');self.side.pack_propagate(False)
-        self.label(self.side,'BERSERKER',25,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18,pady=(25,2))
+        self.side=tk.Frame(root,bg=INK,width=198 if self.compact else 218);self.side.pack(side='left',fill='y');self.side.pack_propagate(False)
+        self.label(self.side,'BERSERKER',20 if self.compact else 25,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18,pady=(25,2))
         self.label(self.side,'CONTROL · GUÍAS · AHK',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=20)
         self.nav={}
         for key,title in [('process','01  PROCESAR PEDIDOS'),('library','02  BIBLIOTECA'),('copies','03  COPIAS ACTUALIZADAS')]:
-            button=tk.Button(self.side,text=title,command=lambda k=key:self.show_page(k),font=('Segoe UI',9,'bold'),
+            button=tk.Button(self.side,text=title,command=lambda k=key:self.show_page(k),font=('Segoe UI',8 if self.compact else 9,'bold'),
                        bg=INK,fg=WHITE,activebackground=WHITE,activeforeground=INK,relief='solid',bd=1,
-                       padx=8,pady=12,anchor='w',cursor='hand2')
-            button.pack(fill='x',padx=18,pady=(30 if key=='process' else 9,0));self.nav[key]=button
-        picture=Image.open(asset('manga.png')).convert('RGB');picture.thumbnail((180,322))
+                       padx=8,pady=8 if self.compact else 12,anchor='w',cursor='hand2')
+            button.pack(fill='x',padx=18,pady=((20 if self.compact else 30) if key=='process' else 9,0));self.nav[key]=button
+        picture=Image.open(asset('manga.png')).convert('RGB');picture.thumbnail((158,280) if self.compact else (180,322))
         self.art=ImageTk.PhotoImage(picture)
-        tk.Label(self.side,image=self.art,bg=WHITE,bd=1,relief='solid').pack(pady=(30,12))
+        tk.Label(self.side,image=self.art,bg=WHITE,bd=1,relief='solid').pack(pady=(18 if self.compact else 30,12))
         self.label(self.side,'TU BIBLIOTECA, TUS REGLAS.',9,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18)
         self.label(self.side,'Las correcciones se conservan.',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=18,pady=5)
         self.label(self.side,'Versión '+VERSION,9,bg=INK,fg='#bbbbbb').pack(side='bottom',anchor='w',padx=18,pady=20)
-        self.main=tk.Frame(root,bg=PAPER);self.main.pack(side='left',fill='both',expand=True,padx=28,pady=23)
+        self.main=tk.Frame(root,bg=PAPER);self.main.pack(side='left',fill='both',expand=True,padx=22 if self.compact else 28,pady=16 if self.compact else 23)
         self.pages={}
         self.make_process();self.make_library();self.make_copies();self.show_page('process')
         root.after(100,self.poll)
@@ -67,21 +71,21 @@ class App:
 
     def button(self,parent,title,command,black=False):
         return tk.Button(parent,text=title,command=command,bg=INK if black else WHITE,fg=WHITE if black else INK,
-                    activebackground=GRAY,activeforeground=INK,relief='solid',bd=1,padx=13,pady=9,
+                    activebackground=GRAY,activeforeground=INK,relief='solid',bd=1,padx=13,pady=6 if self.compact else 9,
                     font=('Segoe UI',9,'bold'),cursor='hand2')
 
     def panel(self,parent,title):
         outer=tk.Frame(parent,bg=INK,bd=0);inner=tk.Frame(outer,bg=WHITE);inner.pack(fill='both',expand=True,padx=2,pady=2)
-        self.label(inner,title,10,True,bg=WHITE).pack(anchor='w',padx=13,pady=10)
+        self.label(inner,title,10,True,bg=WHITE).pack(anchor='w',padx=13,pady=7 if self.compact else 10)
         tk.Frame(inner,bg=INK,height=2).pack(fill='x')
-        body=tk.Frame(inner,bg=WHITE);body.pack(fill='both',expand=True,padx=12,pady=12)
+        body=tk.Frame(inner,bg=WHITE);body.pack(fill='both',expand=True,padx=12,pady=8 if self.compact else 12)
         return outer,body
 
     def header(self,parent,title,subtitle):
         self.label(parent,'DE LA VENTA AL SURTIDO',9,True).pack(anchor='w')
-        self.label(parent,title,29,True).pack(anchor='w',pady=(4,2))
-        self.label(parent,subtitle,10,fg=MUTED).pack(anchor='w',pady=(0,17))
-        tk.Frame(parent,bg=INK,height=3).pack(fill='x',pady=(0,16))
+        self.label(parent,title,23 if self.compact else 29,True).pack(anchor='w',pady=(4,2))
+        self.label(parent,subtitle,10,fg=MUTED).pack(anchor='w',pady=(0,8 if self.compact else 17))
+        tk.Frame(parent,bg=INK,height=3).pack(fill='x',pady=(0,8 if self.compact else 16))
 
     def show_page(self,name):
         if self.busy:return
@@ -110,12 +114,12 @@ class App:
             self.button(body,title,lambda k=kind:self.choose(k)).grid(row=row,column=1,sticky='e',pady=3)
         body.columnconfigure(0,weight=1)
         self.button(body,'ABRIR ZIP',lambda:self.choose('zip')).grid(row=0,column=2,rowspan=2,padx=(12,0))
-        self.statrow=tk.Frame(page,bg=PAPER);self.statrow.pack(fill='x',pady=16)
+        self.statrow=tk.Frame(page,bg=PAPER);self.statrow.pack(fill='x',pady=10 if self.compact else 16)
         self.stats=[]
         for caption in ('PEDIDOS','PRODUCTOS','AHK POR ÁREA','POR REVISAR'):
             frame=tk.Frame(self.statrow,bg=WHITE,highlightbackground=INK,highlightthickness=2)
             frame.pack(side='left',fill='x',expand=True,padx=(0,8))
-            value=self.label(frame,'—',20,True,bg=WHITE);value.pack(anchor='w',padx=13,pady=(8,0))
+            value=self.label(frame,'—',17 if self.compact else 20,True,bg=WHITE);value.pack(anchor='w',padx=13,pady=(5 if self.compact else 8,0))
             self.label(frame,caption,8,True,bg=WHITE).pack(anchor='w',padx=13,pady=(1,8));self.stats.append(value)
         review,body=self.panel(page,'02 / REVISA ANTES DE GENERAR');review.pack(fill='both',expand=True)
         bar=tk.Frame(body,bg=WHITE);bar.pack(fill='x',pady=(0,8))
@@ -134,7 +138,7 @@ class App:
         self.label(body,'Doble clic para corregir. Eshop permanece en guías y control; SKU nuevos → PT.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(9,0))
         self.bottom=tk.Frame(page,bg=PAPER);self.bottom.pack(side='bottom',fill='x',pady=(17,0),before=review)
         self.status=tk.StringVar(value='Selecciona el PDF y el TXT, o abre el ZIP descargado.')
-        self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=520).pack(side='left',fill='x',expand=True)
+        self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=300 if self.compact else 520).pack(side='left',fill='x',expand=True)
         self.generate_button=self.button(self.bottom,'GENERAR ARCHIVOS  →',self.generate,True);self.generate_button.pack(side='right')
         self.open_button=self.button(self.bottom,'CARPETA',self.open_result);self.open_button.pack(side='right',padx=8);self.open_button.configure(state='disabled')
 

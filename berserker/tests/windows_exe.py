@@ -10,7 +10,7 @@ from berserker.tests.test_core import label
 def main():
     exe=Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as d:
-        root=Path(d);pdf=root/'control.pdf';txt=root/'guias.txt';lib=Library(root/'biblioteca.json');lib.save()
+        root=Path(d);pdf=root/'control.pdf';txt=root/'guias.txt';lib=Library(root/'biblioteca.json')
         render_pdf([Order(pack_id='2000018000000001',products=[Product('TMPN',1,'Lanuevaperla 10 Toalla Pullman 60x40'),
                     Product('CTP',2,'5 Cobija Tilma 1.10 Kg'),Product('RTZ5',1,'1 Pieza Retazos')]),
                     Order(shipping_id='48580000002',products=[Product('TMFRO',2,'15 Toalla Facial 30x30')])],pdf)

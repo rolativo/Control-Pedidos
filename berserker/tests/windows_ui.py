@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory() as d:
     txt.write_text(label('2000018000000001'),encoding='utf-8')
     root=tk.Tk();app=App(root,lib)
     try:
-        app.batch=load_batch(pdf,txt,lib);app.pdf=pdf;app.txt=txt;app.refresh();root.update()
+        app.batch=load_batch(pdf,txt,lib);app.pdf=pdf;app.txt=txt;app.pdf_name.set(pdf.name);app.txt_name.set(txt.name);app.refresh();root.update()
         assert len(app.tree.get_children())==3
         assert sum(p.pending for p in app.batch.items)==1
         app.show_page('library');app.location_sku.set('TMPN');app.location_area.set('ALMACEN');app.save_location()
@@ -46,19 +46,20 @@ with tempfile.TemporaryDirectory() as d:
             assert len(list(app.result.glob('*.ahk')))==2
         for page in ('library','copies','process'):
             app.show_page(page);root.update();assert app.pages[page].winfo_ismapped()
-        for width,height in ((1280,860),(1100,760)):
+        root.maxsize(2560,1600)
+        for width,height in ((1280,860),(1100,760),(984,668)):
             root.geometry(f'{width}x{height}');root.update()
             print('Geometry',width,height,'button',app.generate_button.winfo_ismapped(),app.generate_button.winfo_y(),'tree',app.tree.winfo_height())
             assert app.generate_button.winfo_ismapped()
             assert app.generate_button.winfo_rooty()+app.generate_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
             assert app.tree.winfo_height()>60
-        root.geometry('1280x860');root.update()
+        root.geometry('984x668+20+10');root.update()
         bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
-        ImageGrab.grab(bbox=bounds).save('Berserker_interfaz.png')
+        ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')
         print('Interfaz real: navegación, revisión, persistencia y generación correctas.')
     finally:
         try:
             root.update()
             bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
-            ImageGrab.grab(bbox=bounds).save('Berserker_interfaz.png')
+            ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')
         finally:root.destroy()
