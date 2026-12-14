@@ -7,7 +7,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from PIL import ImageGrab
 from control import Order,Product,render_pdf
 from berserker.core import Library,load_batch,downloads_folder,parse_multiplier,rule_key
-from berserker.ui import App
+from berserker.ui import App,sort_table
+from berserker.accumulator import Accumulator
 from berserker.tests.test_core import label
 
 
@@ -27,6 +28,13 @@ with tempfile.TemporaryDirectory() as d:
         app.batch=load_batch(pdf,txt,lib);app.pdf=pdf;app.txt=txt;app.pdf_name.set(pdf.name);app.txt_name.set(txt.name);app.refresh();root.update()
         assert len(app.tree.get_children())==3
         assert sum(p.pending for p in app.batch.items)==1
+        assert '20' in app.total_text.get() and '1 pendientes' in app.total_text.get()
+        sort_table(app.tree,'sku')
+        skus=[app.tree.set(row,'sku') for row in app.tree.get_children()]
+        assert skus==sorted(skus)
+        sort_table(app.tree,'sold')
+        quantities=[Decimal(app.tree.set(row,'sold')) for row in app.tree.get_children()]
+        assert quantities==sorted(quantities)
         app.show_page('library');app.location_sku.set('TMPN');app.location_area.set('ALMACEN');app.save_location()
         assert Library(lib.path).area('TMPN')=='ALMACEN'
         app.location_area.set('PT');app.save_location();app.show_page('process')
@@ -35,12 +43,16 @@ with tempfile.TemporaryDirectory() as d:
         assert len(dialogs)==1
         dialog=dialogs[0];entries=[w for w in descendants(dialog) if w.winfo_class()=='TEntry']
         assert len(entries)==3
+        assert str(entries[0].cget('state'))=='normal'
+        entries[0].delete(0,'end');entries[0].insert(0,'PRUEBA-25')
         entries[2].insert(0,'0,25')
         save=next(w for w in descendants(dialog) if w.winfo_class()=='Button' and w.cget('text')=='GUARDAR CORRECCIÓN')
         save.invoke();root.update()
         assert not any(p.pending for p in app.batch.items)
         assert Library(lib.path).data['rules']
         assert app.batch.items[2].total==Decimal('0.25')
+        assert app.batch.items[2].sku=='PRUEBA-25'
+        assert '20,25' in app.total_text.get()
         assert parse_multiplier(Library(lib.path).data['rules'][rule_key('MT145X300LG-18','Mantel Rectangular 300 X 150')]['multiplier'])==Decimal('0.25')
         with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')) as chooser,patch('berserker.ui.open_path'):
             app.generate();deadline=time.monotonic()+15
@@ -48,7 +60,18 @@ with tempfile.TemporaryDirectory() as d:
             assert not app.busy and app.result and (app.result/'Control_resumido.pdf').exists()
             assert len(list(app.result.glob('*.ahk')))==2
             assert chooser.call_args.kwargs['initialdir']==str(downloads_folder())
-            assert '0.25/MT145X300LG-18' in (app.result/'Etiqueta_de_envio.txt').read_text(encoding='utf-8')
+            assert '0.25/PRUEBA-25' in (app.result/'Etiqueta_de_envio.txt').read_text(encoding='utf-8')
+        app.show_totals();root.update()
+        totals_dialog=next(w for w in root.winfo_children() if isinstance(w,tk.Toplevel))
+        totals_tree=next(w for w in descendants(totals_dialog) if w.winfo_class()=='Treeview')
+        sort_table(totals_tree,'quantity');sort_table(totals_tree,'quantity')
+        assert totals_tree.get_children()[-1]=='total' and totals_tree.set('total','quantity')=='20.25'
+        totals_dialog.destroy()
+        app.add_current();deadline=time.monotonic()+15
+        while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+        assert not app.busy and len(app.accumulator.records)==1
+        assert app.pages['group'].winfo_ismapped()
+        app.show_page('process')
         source=folder/'Etiqueta Original.zip'
         with zipfile.ZipFile(source,'w') as archive:
             archive.write(pdf,'control.pdf');archive.write(txt,'guias.txt')
@@ -62,7 +85,23 @@ with tempfile.TemporaryDirectory() as d:
                 while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
                 assert not app.busy and app.zip.name=='Surtido Etiqueta Original.zip' and app.zip.is_file()
                 assert app.batch.source_zip==app.zip and not source.exists()
-        for page in ('library','copies','process'):
+        app.add_current();deadline=time.monotonic()+15
+        while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+        assert len(app.accumulator.records)==1
+        render_pdf([Order(pack_id='2000018000000002',products=[Product('TMPN',2,'15 Toalla'),Product('CTP',1,'2.5 Piezas')])],pdf)
+        txt.write_text(label('2000018000000002'),encoding='utf-8')
+        app.batch=load_batch(pdf,txt,lib);app.show_page('process');app.refresh();app.add_current();deadline=time.monotonic()+15
+        while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+        assert len(Accumulator(app.accumulator.folder).records)==2
+        assert app.accumulator.totals()['PT']['TMPN']==40
+        with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'reunidos')),patch('berserker.ui.open_path'):
+            app.export_group();deadline=time.monotonic()+15
+            while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+            assert not app.busy and len(list(app.result.glob('*.ahk')))==2
+            assert '["TMPN", "40"]' in next(app.result.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')
+        app.show_page('group');root.update()
+        ImageGrab.grab(window=root.winfo_id()).save('Berserker_agrupacion.png')
+        for page in ('group','library','copies','process'):
             app.show_page(page);root.update();assert app.pages[page].winfo_ismapped()
         root.maxsize(2560,1600)
         for width,height in ((1280,860),(1100,760),(984,668)):
@@ -71,6 +110,8 @@ with tempfile.TemporaryDirectory() as d:
             assert app.generate_button.winfo_ismapped()
             assert app.generate_button.winfo_rooty()+app.generate_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
             assert app.tree.winfo_height()>60
+            assert app.group_add_button.winfo_ismapped()
+            assert app.group_add_button.winfo_rootx()+app.group_add_button.winfo_width()<=root.winfo_rootx()+root.winfo_width()
         root.geometry('984x668+20+10');root.update()
         bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
         ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')

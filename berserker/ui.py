@@ -6,12 +6,14 @@ import queue
 import subprocess
 import sys
 import threading
+from decimal import Decimal,InvalidOperation
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image,ImageTk
 from berserker import VERSION
-from berserker.core import Library,AREAS,asset,load_batch,load_zip,generate,export_copy,rule_key,detect_multiplier,parse_multiplier,quantity_text,downloads_folder
-from control import ControlError,order_identity
+from berserker.core import Library,AREAS,asset,load_batch,load_zip,generate,export_copy,rule_key,detect_multiplier,parse_multiplier,quantity_text,downloads_folder,correct_item
+from berserker.accumulator import Accumulator
+from control import ControlError,Order,order_identity
 
 PAPER='#f7f6f0'; INK='#151515'; WHITE='#ffffff'; MUTED='#66655f'; GRAY='#e9e8e2'
 
@@ -22,10 +24,36 @@ def open_path(path):
     else:subprocess.Popen(['xdg-open',str(path)])
 
 
+def sortable(tree,headings,numeric=()):
+    tree.sort_column=None;tree.sort_descending=False;tree.sort_headings=dict(headings);tree.sort_numeric=set(numeric)
+    for key,title in headings:
+        tree.heading(key,text=title+' ↕',command=lambda k=key:sort_table(tree,k))
+
+
+def sort_table(tree,column=None,repeat=False):
+    column=column or tree.sort_column
+    if not column:return
+    descending=tree.sort_descending if repeat else (not tree.sort_descending if tree.sort_column==column else False)
+    rows=[];missing=[];pinned=[]
+    for row in tree.get_children():
+        if 'total' in tree.item(row,'tags'):pinned.append(row);continue
+        value=tree.set(row,column)
+        if column in tree.sort_numeric:
+            try:value=Decimal(value)
+            except (InvalidOperation,ValueError):missing.append(row);continue
+        else:value=value.casefold()
+        rows.append((value,row))
+    rows.sort(key=lambda pair:pair[0],reverse=descending)
+    for index,row in enumerate([row for _,row in rows]+missing+pinned):tree.move(row,'',index)
+    tree.sort_column=column;tree.sort_descending=descending
+    for key,title in tree.sort_headings.items():tree.heading(key,text=title+(' ↓' if descending else ' ↑') if key==column else title+' ↕')
+
+
 class App:
     def __init__(self,root,library=None):
         self.root=root; self.library=library or Library();self.batch=None;self.result=None
         self.pdf=None;self.txt=None;self.zip=None;self.busy=False;self.events=queue.Queue()
+        self.accumulator=Accumulator(self.library.path.parent/'Solicitudes_temporales')
         root.title('Berserker')
         screen_w,screen_h=root.winfo_screenwidth(),root.winfo_screenheight()
         self.compact=screen_h<900 or screen_w<1200
@@ -48,20 +76,20 @@ class App:
         self.label(self.side,'BERSERKER',20 if self.compact else 25,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18,pady=(25,2))
         self.label(self.side,'CONTROL · GUÍAS · AHK',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=20)
         self.nav={}
-        for key,title in [('process','01  PROCESAR PEDIDOS'),('library','02  BIBLIOTECA'),('copies','03  COPIAS ACTUALIZADAS')]:
+        for key,title in [('process','01  PROCESAR PEDIDOS'),('group','02  AGRUPAR SOLICITUDES'),('library','03  BIBLIOTECA'),('copies','04  COPIAS ACTUALIZADAS')]:
             button=tk.Button(self.side,text=title,command=lambda k=key:self.show_page(k),font=('Segoe UI',8 if self.compact else 9,'bold'),
                        bg=INK,fg=WHITE,activebackground=WHITE,activeforeground=INK,relief='solid',bd=1,
                        padx=8,pady=8 if self.compact else 12,anchor='w',cursor='hand2')
             button.pack(fill='x',padx=18,pady=((20 if self.compact else 30) if key=='process' else 9,0));self.nav[key]=button
-        picture=Image.open(asset('manga.png')).convert('RGB');picture.thumbnail((158,280) if self.compact else (180,322))
+        picture=Image.open(asset('manga.png')).convert('RGBA');picture.thumbnail((138,220) if self.compact else (180,290))
         self.art=ImageTk.PhotoImage(picture)
-        tk.Label(self.side,image=self.art,bg=WHITE,bd=1,relief='solid').pack(pady=(18 if self.compact else 30,12))
+        tk.Label(self.side,image=self.art,bg=INK,bd=0).pack(pady=(14 if self.compact else 20,12))
         self.label(self.side,'TU BIBLIOTECA, TUS REGLAS.',9,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18)
         self.label(self.side,'Las correcciones se conservan.',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=18,pady=5)
         self.label(self.side,'Versión '+VERSION,9,bg=INK,fg='#bbbbbb').pack(side='bottom',anchor='w',padx=18,pady=20)
         self.main=tk.Frame(root,bg=PAPER);self.main.pack(side='left',fill='both',expand=True,padx=22 if self.compact else 28,pady=16 if self.compact else 23)
         self.pages={}
-        self.make_process();self.make_library();self.make_copies();self.show_page('process')
+        self.make_process();self.make_group();self.make_library();self.make_copies();self.show_page('process')
         root.after(100,self.poll)
         root.report_callback_exception=lambda kind,exc,tb:self.error(exc.with_traceback(tb))
 
@@ -93,14 +121,16 @@ class App:
             page.pack_forget();self.nav[key].configure(bg=WHITE if key==name else INK,fg=INK if key==name else WHITE)
         self.pages[name].pack(fill='both',expand=True)
         if name=='library':self.refresh_library()
+        if name=='group':self.refresh_group()
         if name=='process' and self.batch:
             for item in self.batch.items:
                 item.area=self.library.area(item.sku)
                 rule=self.library.data['rules'].get(rule_key(item.product.sku,item.product.description))
                 if rule:
-                    item.multiplier=parse_multiplier(rule['multiplier']);item.reason='Regla guardada en biblioteca'
+                    item.multiplier=parse_multiplier(rule['multiplier']);item.sku=rule.get('corrected_sku') or item.sku;item.reason='Regla guardada en biblioteca'
                 elif item.reason=='Regla guardada en biblioteca':
                     item.multiplier,item.reason=detect_multiplier(item.product.description)
+                item.area=self.library.area(item.sku)
             self.refresh()
 
     def make_process(self):
@@ -127,15 +157,19 @@ class App:
         ttk.Checkbutton(bar,text='Solo pendientes',variable=self.pending_only,command=self.refresh).pack(side='left')
         self.button(bar,'CORREGIR SELECCIONADO',self.edit_selected).pack(side='right')
         self.button(bar,'TOTALES POR SKU',self.show_totals).pack(side='right',padx=8)
+        self.group_add_button=self.button(bar,'GUARDAR TEMPORAL',self.add_current);self.group_add_button.pack(side='right',padx=(0,5))
         columns=('number','sku','sold','multiple','total','area','state')
         self.tree=ttk.Treeview(body,columns=columns,show='headings',height=7,selectmode='browse')
         for key,title,width in zip(columns,('PEDIDO','SKU','VENDIDOS','CONTENIDO','TOTAL','ÁREA','ESTADO'),(65,160,75,85,70,90,95)):
             self.tree.heading(key,text=title);self.tree.column(key,width=width,minwidth=50,stretch=key in ('sku','state'))
+        sortable(self.tree,list(zip(columns,('PEDIDO','SKU','VENDIDOS','CONTENIDO','TOTAL','ÁREA','ESTADO'))),('number','sold','multiple','total'))
         y=ttk.Scrollbar(body,orient='vertical',command=self.tree.yview);self.tree.configure(yscrollcommand=y.set)
         y.pack(side='right',fill='y');self.tree.pack(fill='both',expand=True)
         self.tree.tag_configure('pending',background='#deddd4')
         self.tree.bind('<Double-1>',lambda event:self.edit_selected())
-        self.label(body,'Doble clic para corregir. Eshop → PDF propio · SKU nuevos → PT.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(9,0))
+        self.total_text=tk.StringVar(value='TOTAL GENERAL: —')
+        self.label(body,textvariable=self.total_text,size=10,bold=True,bg=WHITE).pack(anchor='w',pady=(7,0),before=self.tree)
+        self.label(body,'Encabezados: ordenar ↕ · Doble clic: editar SKU y cantidad.',9,fg=MUTED,bg=WHITE).pack(anchor='w',pady=(5,0))
         self.bottom=tk.Frame(page,bg=PAPER);self.bottom.pack(side='bottom',fill='x',pady=(17,0),before=review)
         self.status=tk.StringVar(value='Selecciona el PDF y el TXT, o abre el ZIP descargado.')
         self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=300 if self.compact else 520).pack(side='left',fill='x',expand=True)
@@ -163,6 +197,11 @@ class App:
             self.tree.insert('', 'end',iid=str(i),values=(f'{item.order_index+1:02d}',item.sku or '(sin SKU)',
                 item.sold if item.sold is not None else '—',quantity_text(item.multiplier) if item.multiplier is not None else 'Confirmar',quantity_text(item.total) if item.total is not None else '—',
                 'Eshop' if item.area=='ESHOP' else item.area,'REVISAR' if item.pending else 'LISTO'),tags=('pending',) if item.pending else ())
+        sort_table(self.tree,repeat=True)
+        total=sum((item.total for item in self.batch.items if not item.pending),Decimal(0))
+        sold=sum(item.sold or 0 for item in self.batch.items)
+        pending=sum(item.pending for item in self.batch.items)
+        self.total_text.set('TOTAL GENERAL: '+quantity_text(total,grouped=True)+'  ·  VENDIDOS: '+quantity_text(sold,grouped=True)+(f'  ·  {pending} pendientes sin sumar' if pending else ''))
         totals=self.batch.totals();areas=' + '.join(a for a in ('PT','ALMACEN') if totals[a]) or '—'
         for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),areas,sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
         self.status.set('Revisa los productos pendientes. Las descripciones del control se limitan a 60 caracteres.')
@@ -180,7 +219,6 @@ class App:
         values={}
         for title,key,value in [('SKU','sku',item.sku or ''),('Unidades vendidas (enteras)','sold',item.sold or ''),('Contenido por presentación (permite decimales)','multiple',quantity_text(item.multiplier) if item.multiplier is not None else '')]:
             self.label(frame,title,10,True).pack(anchor='w',pady=(8,3));v=tk.StringVar(value=str(value));entry=ttk.Entry(frame,textvariable=v,width=42)
-            if key=='sku' and item.sku:entry.configure(state='readonly')
             entry.pack(fill='x');values[key]=v
         self.label(frame,'Ubicación: AHK para PT/ALMACEN · PDF para Eshop',10,True).pack(anchor='w',pady=(8,3))
         area=tk.StringVar(value=item.area);ttk.Combobox(frame,textvariable=area,values=AREAS,state='readonly').pack(fill='x')
@@ -188,14 +226,7 @@ class App:
         def save():
             try:
                 sold=int(values['sold'].get());multiple=parse_multiplier(values['multiple'].get());sku=values['sku'].get().strip()
-                if sold<=0 or multiple<=0 or not sku:raise ValueError()
-                self.library.location(sku,area.get())
-                if remember.get():self.library.set_rule(item.product.sku,item.product.description,multiple,sku)
-                item.sold=sold;item.multiplier=multiple;item.sku=sku;item.area=area.get();item.reason='Cantidad confirmada por el usuario'
-                for other in self.batch.items:
-                    other.area=self.library.area(other.sku)
-                    if remember.get() and rule_key(other.product.sku,other.product.description)==rule_key(item.product.sku,item.product.description):
-                        other.multiplier=multiple;other.sku=sku;other.reason='Regla guardada en biblioteca'
+                correct_item(self.batch,i,sku,sold,multiple,area.get(),self.library,remember.get())
                 dialog.destroy();self.refresh()
             except ValueError:messagebox.showerror('Revisa los datos','Escribe un SKU, unidades vendidas enteras y contenido mayor que cero. El contenido acepta punto o coma decimal.',parent=dialog)
             except Exception as exc:self.error(exc)
@@ -205,10 +236,65 @@ class App:
         if not self.batch:return
         win=tk.Toplevel(self.root);win.title('Totales por SKU');win.geometry('640x520')
         tree=ttk.Treeview(win,columns=('sku','quantity','area'),show='headings')
-        for col,title in [('sku','SKU'),('quantity','TOTAL CALCULADO'),('area','ÁREA')]:tree.heading(col,text=title)
+        sortable(tree,[('sku','SKU'),('quantity','TOTAL CALCULADO'),('area','ÁREA')],('quantity',))
         tree.pack(fill='both',expand=True,padx=15,pady=15)
         for area,rows in self.batch.totals().items():
             for sku,quantity in rows.items():tree.insert('','end',values=(sku,quantity_text(quantity),'Eshop (PDF)' if area=='ESHOP' else area))
+        total=sum(sum(rows.values()) for rows in self.batch.totals().values())
+        tree.tag_configure('total',background=INK,foreground=WHITE,font=('Segoe UI',10,'bold'))
+        tree.insert('','end',iid='total',values=('TOTAL GENERAL',quantity_text(total),''),tags=('total',))
+
+    def make_group(self):
+        page=tk.Frame(self.main,bg=PAPER);self.pages['group']=page
+        self.header(page,'REÚNE TUS SOLICITUDES.','Guarda cada solicitud y genera un AHK reunido por área.')
+        bar=tk.Frame(page,bg=PAPER);bar.pack(fill='x',pady=(0,10))
+        self.button(bar,'GUARDAR SOLICITUD ACTUAL',self.add_current,True).pack(side='left')
+        self.button(bar,'CARPETA TEMPORAL',self.open_temporary).pack(side='left',padx=8)
+        self.group_summary=tk.StringVar();self.label(page,textvariable=self.group_summary,size=11,bold=True,wraplength=680).pack(anchor='w',pady=10)
+        columns=('source','identity','products','total')
+        self.group_tree=ttk.Treeview(page,columns=columns,show='headings',selectmode='extended')
+        sortable(self.group_tree,[('source','ARCHIVO'),('identity','VENTA / PACK / ENVÍO'),('products','PRODUCTOS'),('total','TOTAL')],('products','total'))
+        for col,width in zip(columns,(170,310,90,95)):self.group_tree.column(col,width=width,minwidth=55,stretch=col in ('source','identity'))
+        bottom=tk.Frame(page,bg=PAPER);bottom.pack(side='bottom',fill='x',pady=14)
+        self.button(bottom,'QUITAR SELECCIONADOS',self.remove_group).pack(side='left')
+        self.button(bottom,'DESHACER',self.undo_group).pack(side='left',padx=8)
+        self.group_export_button=self.button(bottom,'GENERAR REUNIDOS',self.export_group,True);self.group_export_button.pack(side='right')
+        self.label(page,'Los temporales se conservan al cerrar. Un pedido repetido se actualiza; sus cantidades no se duplican.\nPT y ALMACEN se reúnen por separado. Eshop se entrega en PDF. Ctrl+A selecciona todos.',9,fg=MUTED,wraplength=680).pack(side='bottom',anchor='w',pady=8)
+        self.group_tree.pack(fill='both',expand=True)
+        self.group_tree.bind('<Control-a>',lambda event:self.group_tree.selection_set(self.group_tree.get_children()))
+        self.refresh_group()
+
+    def refresh_group(self):
+        self.group_tree.delete(*self.group_tree.get_children())
+        for record in self.accumulator.records:
+            total=sum(row['sold']*parse_multiplier(row['multiplier']) for row in record['items'])
+            self.group_tree.insert('','end',iid=record['key'],values=(record['source'],order_identity(Order(**record['order'])),len(record['items']),quantity_text(total)))
+        sort_table(self.group_tree,repeat=True)
+        totals=self.accumulator.totals();total=sum(sum(rows.values()) for rows in totals.values())
+        self.group_summary.set(f'{len(self.accumulator.records)} pedidos guardados  ·  TOTAL GENERAL: '+quantity_text(total,grouped=True))
+
+    def add_current(self):
+        if self.busy:return
+        if not self.batch:messagebox.showinfo('Selecciona archivos','Primero carga una solicitud en Procesar pedidos.',parent=self.root);return
+        snapshot=copy.deepcopy(self.batch)
+        self.work(lambda:self.accumulator.add(snapshot),'group_add')
+
+    def remove_group(self):
+        if self.busy:return
+        keys=self.group_tree.selection()
+        if keys:self.work(lambda:self.accumulator.remove(keys),'group_remove')
+
+    def undo_group(self):
+        if not self.busy:self.work(self.accumulator.restore_previous,'group_remove')
+
+    def open_temporary(self):
+        if self.accumulator.snapshot:open_path(self.accumulator.snapshot)
+
+    def export_group(self):
+        if self.busy:return
+        if not self.accumulator.records:messagebox.showinfo('Sin solicitudes','Guarda primero una solicitud temporal.',parent=self.root);return
+        folder=filedialog.askdirectory(parent=self.root,title='Carpeta de archivos reunidos',initialdir=str(downloads_folder()))
+        if folder:self.work(lambda:self.accumulator.export(folder),'group_export')
 
     def make_library(self):
         page=tk.Frame(self.main,bg=PAPER);self.pages['library']=page
@@ -301,7 +387,8 @@ class App:
 
     def work(self,command,kind):
         if self.busy:return
-        self.busy=True;self.generate_button.configure(state='disabled');self.export_button.configure(state='disabled')
+        self.busy=True
+        for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button):button.configure(state='disabled')
         self.status.set('Preparando archivos…');self.copy_status.set('Preparando copia…' if kind=='copy' else 'Tus cambios se conservan en la biblioteca.')
         def worker():
             try:self.events.put((kind,True,command()))
@@ -311,7 +398,7 @@ class App:
     def poll(self):
         try:
             kind,ok,value=self.events.get_nowait();self.busy=False
-            self.generate_button.configure(state='normal');self.export_button.configure(state='normal')
+            for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button):button.configure(state='normal')
             if not ok:self.error(value)
             elif kind=='load':self.batch=value;self.result=None;self.open_button.configure(state='disabled');self.refresh()
             elif kind=='generate':
@@ -321,6 +408,11 @@ class App:
                 self.open_button.configure(state='normal');self.status.set('Archivos listos. '+str(self.result));open_path(self.result)
                 if warning:messagebox.showwarning('Archivos generados',warning,parent=self.root)
             elif kind=='copy':self.copy_status.set('Copia guardada: '+str(value));open_path(value.parent)
+            elif kind=='group_add':
+                self.refresh_group();self.show_page('group')
+                self.status.set(f"Temporales: {value['added']} nuevos, {value['updated']} actualizados y {value['unchanged']} sin cambios.")
+            elif kind=='group_remove':self.refresh_group()
+            elif kind=='group_export':self.result=value;self.open_button.configure(state='normal');self.status.set('Reunidos guardados: '+str(value));open_path(value)
         except queue.Empty:pass
         self.root.after(100,self.poll)
 

@@ -20,6 +20,21 @@ La biblioteca inicial incluye 487 ubicaciones y las correcciones confirmadas. MC
 
 Los cambios se conservan al reiniciar. En una instalación normal la biblioteca se guarda en el perfil del usuario. Una copia portable utiliza el archivo `biblioteca.json` situado junto al ejecutable.
 
+Puedes editar también el SKU de un producto mediante doble clic. Si guardas la regla, la corrección se aplica a esa presentación al volver a cargarla. Se refleja en guías, control, totales y archivos por área.
+
+## Totales y orden
+
+La tabla principal muestra el total general de cantidades calculadas y el total de unidades vendidas. Los productos pendientes no se suman al total calculado y se indican por separado. La ventana Totales por SKU incluye una fila de total general. Presiona los encabezados SKU, VENDIDOS, CONTENIDO o TOTAL para alternar orden ascendente/descendente. El orden numérico respeta decimales; ordenar la vista no cambia los consecutivos originales de los pedidos.
+
+## Agrupar solicitudes
+
+1. Carga y revisa un archivo en Procesar pedidos.
+2. Presiona GUARDAR TEMPORAL. No ejecuta el AHK ni marca el ZIP como Surtido; eso sigue ocurriendo al generar las guías.
+3. Repite con los demás archivos. Los temporales se conservan al cerrar el programa e incluyen AHK de trabajo por área.
+4. En AGRUPAR SOLICITUDES presiona GENERAR REUNIDOS. Crea un único AHK de PT y otro de ALMACEN cuando correspondan, sumando los SKU repetidos. Eshop se reúne en PDF.
+
+Un pedido ya guardado se actualiza mediante Venta, Pack ID o Envío y no se suma dos veces. Puedes quitar pedidos seleccionados (Ctrl+A selecciona todos) y recuperar el estado anterior con DESHACER. Generar los reunidos conserva los temporales hasta que los retires; cada exportación tiene su consecutivo. La agrupación guarda las cantidades y áreas confirmadas en cada captura; para cambiar un pedido guardado, corrígelo y vuelve a presionar GUARDAR TEMPORAL. Las copias portables incluyen la biblioteca, sin trasladar solicitudes temporales a otro equipo.
+
 ## Salidas
 
 - `Control_resumido.pdf` y `Etiqueta_de_envio.txt`.

@@ -43,5 +43,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Berserker_interfaz
-          path: Berserker_interfaz.png
+          path: |
+            Berserker_interfaz.png
+            Berserker_agrupacion.png
           retention-days: 30

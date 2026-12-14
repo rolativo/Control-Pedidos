@@ -24,6 +24,13 @@ from berserker import VERSION
 AREAS = ('PT','ALMACEN','ESHOP')
 
 
+def canonical_sku(value):
+    sku=str(value or '').strip().upper()
+    if not re.fullmatch(r'[^\s^~\x00-\x1f]+',sku):
+        raise ControlError('Escribe un SKU sin espacios ni caracteres de control.')
+    return sku
+
+
 def parse_multiplier(value):
     """Decimal exacto: acepta punto o coma decimal, sin separadores de miles."""
     text=(format(value,'f') if isinstance(value,Decimal) else str(value)).strip().replace(',','.')
@@ -116,8 +123,8 @@ class Library:
         return self.data['locations'].get(str(sku or '').strip().upper(),'PT')
 
     def location(self,sku,area):
-        sku=sku.strip().upper()
-        if not sku or any(c in sku for c in '^~\r\n\t') or area not in AREAS:
+        sku=canonical_sku(sku)
+        if area not in AREAS:
             raise ControlError('Escribe un SKU y selecciona PT, ALMACEN o Eshop.')
         self.data['locations'][sku]=area; self.save()
 
@@ -126,7 +133,7 @@ class Library:
         except ValueError as exc:raise ControlError(str(exc)) from exc
         self.data['rules'][rule_key(sku,description)]={'sku':sku,'description':description,
                             'multiplier':int(multiplier) if multiplier==multiplier.to_integral_value() else quantity_text(multiplier),
-                            'corrected_sku':corrected_sku or sku}
+                            'corrected_sku':canonical_sku(corrected_sku or sku)}
         self.save()
 
 
@@ -431,7 +438,7 @@ def render_eshop(batch,destination):
     footer();pdf.save()
 
 
-def generate(batch,output_root,library):
+def validate_items(batch):
     pending=[p for p in batch.items if p.pending]
     if pending:raise ControlError(f'Hay {len(pending)} productos pendientes de revisión. Confirma sus cantidades antes de generar.')
     for p in batch.items:
@@ -440,6 +447,25 @@ def generate(batch,output_root,library):
             raise ControlError('Las unidades vendidas deben ser un entero positivo: '+p.sku)
         try:p.multiplier=parse_multiplier(p.multiplier)
         except ValueError as exc:raise ControlError(f'{p.sku}: {exc}') from exc
+        if p.area not in AREAS:raise ControlError('Ubicación no válida: '+str(p.area))
+
+
+def correct_item(batch,index,sku,sold,multiplier,area,library,remember=True):
+    sku=canonical_sku(sku);multiplier=parse_multiplier(multiplier)
+    if type(sold) is not int or sold<=0:raise ValueError('Las unidades vendidas deben ser enteras y mayores que cero.')
+    if area not in AREAS:raise ValueError('Selecciona PT, ALMACEN o Eshop.')
+    item=batch.items[index]
+    library.location(sku,area)
+    if remember:library.set_rule(item.product.sku,item.product.description,multiplier,sku)
+    item.sold=sold;item.multiplier=multiplier;item.sku=sku;item.area=area;item.reason='Cantidad confirmada por el usuario'
+    for other in batch.items:
+        if remember and rule_key(other.product.sku,other.product.description)==rule_key(item.product.sku,item.product.description):
+            other.multiplier=multiplier;other.sku=sku;other.reason='Regla guardada en biblioteca'
+        other.area=library.area(other.sku)
+
+
+def generate(batch,output_root,library):
+    validate_items(batch)
     text=transform(batch)  # Todas las guías se validan antes de publicar salidas.
     root=Path(output_root) if output_root is not None else downloads_folder();root.mkdir(parents=True,exist_ok=True)
     name='Berserker_'+datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
