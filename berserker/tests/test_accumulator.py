@@ -74,7 +74,7 @@ class AccumulatorTests(unittest.TestCase):
         self.assertEqual(reloaded.items[0].sku,'CORREGIDO-25');self.assertEqual(reloaded.items[0].area,'ALMACEN')
         folder=generate(reloaded,self.root/'salida',self.library)
         self.assertIn('0.5/CORREGIDO-25',(folder/'Etiqueta_de_envio.txt').read_text(encoding='utf-8'))
-        orders,_=read_control(folder/'Control_resumido.pdf');self.assertEqual(orders[0].products[0].sku,'CORREGIDO-25')
+        orders,_=read_control(folder/'Control_resumido.pdf');self.assertEqual(orders[0].products[0].sku,'TMPN')
         self.accumulator.add(reloaded)
         self.assertEqual(self.accumulator.totals()['ALMACEN'],{'CORREGIDO-25':Decimal('0.5')})
 
@@ -83,6 +83,15 @@ class AccumulatorTests(unittest.TestCase):
         state=self.accumulator.snapshot/'estado.json';state.write_text('dañado',encoding='utf-8')
         with self.assertRaises(ControlError):Accumulator(self.accumulator.folder)
         self.assertEqual(state.read_text(encoding='utf-8'),'dañado')
+
+    def test_updating_refreshes_old_temporary_scripts_without_duplicating_orders(self):
+        batch=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')]);self.accumulator.add(batch)
+        old=self.accumulator.snapshot;state=old/'estado.json';data=json.loads(state.read_text(encoding='utf-8'))
+        data.pop('version');state.write_text(json.dumps(data),encoding='utf-8')
+        (old/'PT_temporal.ahk').write_text('MsgBox, Proceso terminado.',encoding='utf-8-sig')
+        updated=Accumulator(self.accumulator.folder)
+        self.assertEqual(len(updated.records),1);self.assertEqual(updated.totals()['PT']['TMPN'],10)
+        self.assertIn('Me hiciste terminar ... Bebe',(updated.snapshot/'PT_temporal.ahk').read_text(encoding='utf-8-sig'))
 
 
 if __name__=='__main__':unittest.main()

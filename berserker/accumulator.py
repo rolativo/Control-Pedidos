@@ -11,6 +11,7 @@ import tempfile
 from uuid import uuid4
 
 from control import ControlError,Order,Product,order_ids,order_identity
+from berserker import VERSION
 from berserker.core import (AREAS,Batch,Item,ahk_text,canonical_sku,downloads_folder,
                             parse_multiplier,quantity_text,render_eshop,transform,validate_items)
 
@@ -27,6 +28,7 @@ class Accumulator:
                 data=json.loads((snapshot/'estado.json').read_text(encoding='utf-8'))
                 if data.get('schema')!=1 or not isinstance(data.get('records'),list):raise ValueError('Estructura no válida')
                 self._validate(data['records']);self.records=data['records'];self.snapshot=snapshot
+                if data.get('version')!=VERSION:self._commit(self.records)
             except (ValueError,KeyError,TypeError,OSError) as exc:
                 raise ControlError('No se pudieron leer las solicitudes temporales. Tus archivos se conservan en '+str(self.folder)+'\n'+str(exc)) from exc
 
@@ -63,7 +65,7 @@ class Accumulator:
         stage=Path(tempfile.mkdtemp(prefix='.solicitudes-',dir=self.folder))
         snapshot=self.folder/('lote_'+uuid4().hex);pointer_temp=None
         try:
-            (stage/'estado.json').write_text(json.dumps({'schema':1,'records':records},ensure_ascii=False,indent=2),encoding='utf-8')
+            (stage/'estado.json').write_text(json.dumps({'schema':1,'version':VERSION,'records':records},ensure_ascii=False,indent=2),encoding='utf-8')
             totals=self.as_batch(records).totals()
             for area in ('PT','ALMACEN'):
                 if totals[area]:(stage/f'{area}_temporal.ahk').write_text(ahk_text(totals[area]),encoding='utf-8-sig',newline='')

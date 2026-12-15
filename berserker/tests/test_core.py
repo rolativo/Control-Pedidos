@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from control import Order,Product,render_pdf,read_orders,ControlError
 from etiquetas import BLOCK
-from berserker.core import Library,detect_multiplier,load_batch,load_zip,generate,export_copy,read_control,parse_multiplier,quantity_text,rule_key
+from berserker.core import Library,detect_multiplier,load_batch,load_zip,generate,export_copy,read_control,parse_multiplier,quantity_text,rule_key,short_description
 
 
 def label(identifier,kind='Pack ID'):
@@ -95,9 +95,12 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(b.items[0].total,20)
         result=generate(b,self.root/'output',self.lib)
         parsed,_=read_control(result/'Control_resumido.pdf')
-        self.assertLessEqual(len(parsed[0].products[0].description),60)
-        self.assertTrue(parsed[0].products[0].description.endswith('...'))
-        self.assertTrue(title.startswith(parsed[0].products[0].description[:-3]))
+        self.assertEqual(parsed[0].products[0].description,title)
+        import fitz
+        with fitz.open(result/'Control_resumido.pdf') as doc:printed=' '.join(doc[0].get_text().split())
+        self.assertIn(short_description(title),printed)
+        self.assertLessEqual(len(short_description(title)),60)
+        self.assertNotIn('Pack Con 10 Unidades',printed)
         self.assertIn('20/TMPN',(result/'Etiqueta_de_envio.txt').read_text(encoding='utf-8'))
 
     def test_pending_quantity_blocks_all_outputs_without_defaulting_to_one(self):

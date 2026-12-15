@@ -19,6 +19,8 @@ import fitz
 from control import ControlError, Order, Product, read_orders, render_pdf, order_identity, order_ids, register_fonts, wrap
 from etiquetas import BLOCK, FO_FIELD, ID_VALUE, insert_label_data, label_identifiers, read_zip, rename_processed_zip
 from berserker import VERSION
+from berserker.control_design import ORIGINAL_DATA,render_control
+from berserker.label_design import insert_area_data
 
 
 AREAS = ('PT','ALMACEN','ESHOP')
@@ -259,6 +261,29 @@ def read_compact(source):
 def read_control(source):
     with fitz.open(source) as doc:
         if doc.needs_pass:raise ControlError('El PDF tiene contraseña.')
+        if ORIGINAL_DATA in doc.embfile_names():
+            try:
+                payload=json.loads(doc.embfile_get(ORIGINAL_DATA))
+                if payload.get('schema')!=1 or not isinstance(payload.get('orders'),list) or not payload['orders']:
+                    raise ValueError('Formato original no válido')
+                orders=[];seen=set()
+                for row in payload['orders']:
+                    products=[]
+                    for product in row['products']:
+                        if not isinstance(product['description'],str) or (product['sku'] is not None and not isinstance(product['sku'],str)):
+                            raise ValueError('Producto original no válido')
+                        if product['quantity'] is not None and (type(product['quantity']) is not int or product['quantity']<=0):
+                            raise ValueError('Cantidad original no válida')
+                        if any(not isinstance(v,(list,tuple)) or len(v)!=2 or not all(isinstance(t,str) for t in v) for v in product['variants']):
+                            raise ValueError('Variante original no válida')
+                        products.append(Product(**dict(product,variants=[tuple(v) for v in product['variants']])))
+                    order=Order(sale=row.get('sale'),pack_id=row.get('pack_id'),shipping_id=row.get('shipping_id'),products=products)
+                    identifiers=set(order_ids(order))
+                    if not products or not identifiers or identifiers&seen:raise ValueError('Pedido original no válido o duplicado')
+                    seen.update(identifiers);orders.append(order)
+                return orders,len(doc)
+            except (ValueError,TypeError,KeyError) as exc:
+                raise ControlError('No se pudieron leer los datos originales de este control de Berserker: '+str(exc)) from exc
         originals=any(re.search(r'^Productos?$',p.get_text(),re.M|re.I) for p in doc)
     return read_orders(source) if originals else read_compact(source)
 
@@ -320,7 +345,7 @@ for i, f in filas
     Send, {Down}
     Esperar(100)
 }
-MsgBox, 64, Berserker, Proceso terminado.
+MsgBox, 64, Berserker, Me hiciste terminar ... Bebe
 ExitApp
 
 F12::
@@ -364,8 +389,8 @@ def transform(batch):
         original_number=re.findall(r'\^FX NUMERO_CONSECUTIVO (\d+)',block)
         if original_number and any(int(v)!=n+1 for v in original_number):
             raise ControlError('El consecutivo de la guía no coincide con su pedido:\n'+order_identity(batch.orders[n]))
-        data=' /'.join(f'{quantity_text(p.total)}/{p.sku}' for p in batch.items if p.order_index==n)
-        block,_=insert_label_data(block,n+1,value,data)
+        parts=[{'text':f'{quantity_text(p.total)}/{p.sku}','area':p.area} for p in batch.items if p.order_index==n]
+        block=insert_area_data(block,n+1,value,parts)
         output.append(block);seen[n]+=1;cursor=match.end()
     output.append(batch.label_text[cursor:])
     missing=[order_identity(o) for n,o in enumerate(batch.orders) if not seen[n]]
@@ -477,13 +502,7 @@ def generate(batch,output_root,library):
     stage=Path(tempfile.mkdtemp(prefix='.berserker-',dir=root))
     totals=batch.totals()
     try:
-        copies=[]
-        for n,o in enumerate(batch.orders):
-            products=[]
-            for item in (i for i in batch.items if i.order_index==n):
-                products.append(replace(item.product,sku=item.sku,quantity=item.sold,description=short_description(item.product.description)))
-            copies.append(replace(o,products=products))
-        render_pdf(copies,stage/'Control_resumido.pdf')
+        render_control(batch,stage/'Control_resumido.pdf',asset('oso.png'),short_description)
         (stage/'Etiqueta_de_envio.txt').write_text(text,encoding='utf-8',newline='')
         # Los consecutivos son por familia de archivo dentro de la carpeta raíz.
         for area in ('PT','ALMACEN'):
@@ -495,7 +514,7 @@ def generate(batch,output_root,library):
             existing=[int(m[1]) for p in root.glob('*/Eshop_*.pdf') if (m:=re.fullmatch(r'Eshop_(\d+)\.pdf',p.name))]
             sequence=max(existing,default=0)+1
             render_eshop(batch,stage/f'Eshop_{sequence:03d}.pdf')
-        review=['BERSERKER '+VERSION,'Cantidades del control: unidades vendidas originales.',
+        review=['BERSERKER '+VERSION,'Control: SKU, unidades vendidas, variantes e identificadores originales; descripción impresa hasta 60 caracteres.',
                 'Guías, AHK y PDF Eshop: unidades vendidas multiplicadas por contenido confirmado.','']
         for p in batch.items:
             review.extend([order_identity(batch.orders[p.order_index]),

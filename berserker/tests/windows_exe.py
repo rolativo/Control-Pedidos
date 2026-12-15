@@ -25,8 +25,13 @@ def main():
         pt=next(folder.glob('PT_*.ahk')).read_text(encoding='utf-8-sig');warehouse=next(folder.glob('ALMACEN_*.ahk')).read_text(encoding='utf-8-sig')
         assert 'F11' not in pt+warehouse and 'RTZ5' not in pt+warehouse
         assert '["TMPN", "10"]' in pt and '["TMFRO", "30"]' in pt and '["CTP", "10"]' in warehouse
+        assert 'Me hiciste terminar ... Bebe' in pt+warehouse and 'Proceso terminado' not in pt+warehouse
+        assert 'BERSERKER_AREAS_BEGIN' in labels and '^GC' in labels
         assert (folder/'Control_resumido.pdf').exists()
         import fitz
+        with fitz.open(folder/'Control_resumido.pdf') as document:
+            assert 'Berserker_control_original.json' in document.embfile_names()
+            assert document[0].get_images() and 'OSOSOS' in document[0].get_text()
         eshop=next(folder.glob('Eshop_*.pdf'))
         with fitz.open(eshop) as document:
             text=''.join(p.get_text() for p in document)

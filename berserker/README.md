@@ -14,13 +14,17 @@ Al generar, el selector propone Descargas del usuario (incluidas ubicaciones red
 
 Las guías muestran cantidades calculadas; el control conserva las unidades vendidas y limita las descripciones a 60 caracteres. La identificación se realiza por Venta, Pack ID o Envío. La numeración del pedido se comparte entre ambos documentos. Se conservan los campos de envío, códigos de barras y QR.
 
+La hoja de control conserva siempre el SKU, las unidades vendidas, los colores/variantes y los identificadores originales, aunque se corrijan SKU o cantidades para las guías. ALMACEN se imprime en negro con texto blanco. Eshop lleva una cara de osito bajo el consecutivo y un marco de letras OS. En pedidos mixtos, cada tratamiento se limita al producto correspondiente: el osito acompaña al SKU Eshop y el consecutivo permanece único. No hay separadores horizontales adicionales entre productos. Los datos originales completos también se conservan dentro del PDF para poder procesarlo nuevamente sin perder la descripción completa.
+
+En las guías, únicamente los datos añadidos de ALMACEN llevan fondo negro y texto blanco. Los datos Eshop llevan un círculo negro antes de cantidad/SKU; el osito se usa solamente en el control. Ejemplo de la línea: `10/TMPN`, `5/CTP` invertido y `● 5/RTZ5`. La fecha de entrega, remitente, destinatario, identificadores y códigos de barras/QR se conservan; nunca se invierte toda la guía.
+
 ## Biblioteca
 
 La biblioteca inicial incluye 487 ubicaciones y las correcciones confirmadas. MCC-25 pertenece a PT; MCC100, MCC200 y MLB170 a ALMACEN; CMQSAC a Eshop; TMB480 a PT. MCC se eliminó. Los SKU nuevos pertenecen a PT. La sección Biblioteca permite cambiar ubicaciones y eliminar reglas de cantidad; estas últimas se crean o corrigen abriendo el producto en Procesar pedidos.
 
 Los cambios se conservan al reiniciar. En una instalación normal la biblioteca se guarda en el perfil del usuario. Una copia portable utiliza el archivo `biblioteca.json` situado junto al ejecutable.
 
-Puedes editar también el SKU de un producto mediante doble clic. Si guardas la regla, la corrección se aplica a esa presentación al volver a cargarla. Se refleja en guías, control, totales y archivos por área.
+Puedes editar también el SKU de un producto mediante doble clic. Si guardas la regla, la corrección se aplica a esa presentación al volver a cargarla. Se refleja en guías, totales y archivos por área. La hoja de control mantiene el SKU original del PDF.
 
 ## Totales y orden
 
@@ -43,6 +47,8 @@ Un pedido ya guardado se actualiza mediante Venta, Pack ID o Envío y no se suma
 - `Revision.txt`, con cantidades originales, multiplicadores, totales y área.
 
 Eshop permanece en guías y control y genera un resumen PDF independiente cuando hay productos de esa área. No genera AHK. Los archivos AHK son compatibles con AutoHotkey v1, incluyen SKU y cantidad mediante F5, avanzan automáticamente, pausan con F12 y terminan con Pause. No incluyen F11 ni precios. Generarlos no los ejecuta.
+
+Al finalizar, los AHK muestran: `Me hiciste terminar ... Bebe`. Se aplica también a los temporales y a los reunidos.
 
 ## Copias actualizadas
 
