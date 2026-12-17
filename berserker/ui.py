@@ -76,7 +76,7 @@ class App:
         self.label(self.side,'BERSERKER',20 if self.compact else 25,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18,pady=(25,2))
         self.label(self.side,'CONTROL · GUÍAS · AHK',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=20)
         self.nav={}
-        for key,title in [('process','01  PROCESAR PEDIDOS'),('group','02  SOLICITUDES GUARDADAS'),('library','03  BIBLIOTECA'),('copies','04  COPIAS ACTUALIZADAS')]:
+        for key,title in [('process','01  PROCESAR PEDIDOS'),('group','02  SOLICITUDES'),('library','03  BIBLIOTECA'),('copies','04  COPIAS ACTUALIZADAS')]:
             button=tk.Button(self.side,text=title,command=lambda k=key:self.show_page(k),font=('Segoe UI',8 if self.compact else 9,'bold'),
                        bg=INK,fg=WHITE,activebackground=WHITE,activeforeground=INK,relief='solid',bd=1,
                        padx=8,pady=8 if self.compact else 12,anchor='w',cursor='hand2')

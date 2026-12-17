@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as d:
     txt.write_text(label('2000018000000001'),encoding='utf-8')
     root=tk.Tk();app=App(root,lib)
     try:
-        app.batch=load_batch(pdf,txt,lib);app.pdf=pdf;app.txt=txt;app.pdf_name.set(pdf.name);app.txt_name.set(txt.name);app.refresh();root.update()
+        app.batch=load_batch(pdf,txt,lib,'Solicitud_01');app.pdf=pdf;app.txt=txt;app.pdf_name.set(pdf.name);app.txt_name.set(txt.name);app.refresh();root.update()
         assert len(app.tree.get_children())==3
         assert app.pending_filter.cget('text')=='Por confirmar'
         assert sum(p.pending for p in app.batch.items)==1
@@ -57,6 +57,9 @@ with tempfile.TemporaryDirectory() as d:
         assert parse_multiplier(Library(lib.path).data['rules'][rule_key('MT145X300LG-18','Mantel Rectangular 300 X 150')]['multiplier'])==Decimal('0.25')
         app.show_page('library');root.update()
         assert 'guardadas: 1' in app.library_summary.get()
+        for title in ('EXPORTAR REGLAS','IMPORTAR REGLAS','CARPETA DE REGLAS'):
+            button=next(w for w in descendants(app.pages['library']) if w.winfo_class()=='Button' and w.cget('text')==title)
+            assert button.winfo_ismapped() and button.winfo_rootx()+button.winfo_width()<=root.winfo_rootx()+root.winfo_width()
         backup=folder/'Reglas_exportadas.json'
         with patch('berserker.ui.filedialog.asksaveasfilename',return_value=str(backup)),patch('berserker.ui.messagebox.showinfo'):
             app.export_rules();deadline=time.monotonic()+15
@@ -108,7 +111,7 @@ with tempfile.TemporaryDirectory() as d:
         assert len(app.accumulator.records)==1
         render_pdf([Order(pack_id='2000018000000002',products=[Product('TMPN',2,'15 Toalla'),Product('CTP',1,'2.5 Piezas')])],pdf)
         txt.write_text(label('2000018000000002'),encoding='utf-8')
-        app.batch=load_batch(pdf,txt,lib);app.show_page('process');app.refresh();app.add_current();deadline=time.monotonic()+15
+        app.batch=load_batch(pdf,txt,lib,'Solicitud_02');app.zip=None;app.pdf_name.set('Solicitud_02.pdf');app.txt_name.set('Guías de Solicitud_02');app.show_page('process');app.refresh();app.add_current();deadline=time.monotonic()+15
         while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
         assert len(Accumulator(app.accumulator.folder).records)==2
         assert app.accumulator.request_count==2 and app.group_summary.get()=='Solicitudes guardadas: 2'
