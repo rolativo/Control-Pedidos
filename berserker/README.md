@@ -24,6 +24,8 @@ La biblioteca inicial incluye 487 ubicaciones y las correcciones confirmadas. MC
 
 Los cambios se conservan al reiniciar. En una instalación normal la biblioteca se guarda en el perfil del usuario. Una copia portable utiliza el archivo `biblioteca.json` situado junto al ejecutable.
 
+Biblioteca muestra cuántas reglas de cantidad y ubicaciones están cargadas, así como el archivo activo. EXPORTAR REGLAS crea un respaldo JSON con todas las reglas, correcciones de SKU y ubicaciones. IMPORTAR REGLAS agrega las del respaldo y actualiza coincidencias, sin eliminar las demás reglas actuales. Antes de modificar una biblioteca existente, el programa conserva la versión anterior en `Respaldos_reglas`, dentro de CARPETA DE REGLAS. Se pueden importar también archivos `biblioteca.json` de copias portables anteriores. El contador permite comprobar qué biblioteca está utilizando el equipo; no implica que las reglas de otra ubicación se hayan borrado.
+
 Puedes editar también el SKU de un producto mediante doble clic. Si guardas la regla, la corrección se aplica a esa presentación al volver a cargarla. Se refleja en guías, totales y archivos por área. La hoja de control mantiene el SKU original del PDF.
 
 ## Totales y orden
@@ -32,12 +34,12 @@ La tabla principal muestra el total general de cantidades calculadas y el total 
 
 ## Agrupar solicitudes
 
-1. Carga y revisa un archivo en Procesar pedidos.
-2. Presiona GUARDAR TEMPORAL. No ejecuta el AHK ni marca el ZIP como Surtido; eso sigue ocurriendo al generar las guías.
-3. Repite con los demás archivos. Los temporales se conservan al cerrar el programa e incluyen AHK de trabajo por área.
-4. En AGRUPAR SOLICITUDES presiona GENERAR REUNIDOS. Crea un único AHK de PT y otro de ALMACEN cuando correspondan, sumando los SKU repetidos. Eshop se reúne en PDF.
+1. Carga y revisa un archivo en Procesar pedidos. El filtro POR CONFIRMAR muestra solo productos cuya cantidad necesita revisión.
+2. Presiona GUARDAR SOLICITUD TEMPORAL. El contador indica «Solicitudes guardadas: 1», aunque el archivo incluya muchos pedidos. Permaneces en Procesar pedidos para cargar el siguiente archivo. No ejecuta el AHK ni marca el ZIP como Surtido; eso sigue ocurriendo al generar las guías.
+3. Carga el siguiente archivo y vuelve a guardar: el contador cambia a 2. Los temporales se conservan al cerrar.
+4. Presiona ARROJAR SOLICITUDES en la pantalla principal o en SOLICITUDES GUARDADAS. Crea un único AHK de PT y otro de ALMACEN cuando correspondan, agrupando los SKU repetidos y sumando solo sus cantidades. Eshop se reúne en PDF.
 
-Un pedido ya guardado se actualiza mediante Venta, Pack ID o Envío y no se suma dos veces. Puedes quitar pedidos seleccionados (Ctrl+A selecciona todos) y recuperar el estado anterior con DESHACER. Generar los reunidos conserva los temporales hasta que los retires; cada exportación tiene su consecutivo. La agrupación guarda las cantidades y áreas confirmadas en cada captura; para cambiar un pedido guardado, corrígelo y vuelve a presionar GUARDAR TEMPORAL. Las copias portables incluyen la biblioteca, sin trasladar solicitudes temporales a otro equipo.
+La lista muestra una sola fila por archivo con el número de pedidos, productos y total. Cargar otra vez el mismo archivo actualiza sus datos y no aumenta el contador ni duplica las cantidades. Los archivos distintos se reconocen por sus pedidos, incluso si tienen el mismo nombre. Un pedido ya guardado se actualiza mediante Venta, Pack ID o Envío y no se suma dos veces. Puedes quitar archivos seleccionados (Ctrl+A selecciona todos) y recuperar el estado anterior con DESHACER. Arrojar solicitudes conserva la lista hasta que retires los archivos; cada exportación tiene su consecutivo. La agrupación guarda las cantidades y áreas confirmadas en cada captura; para cambiar una solicitud guardada, corrígela y vuelve a presionar GUARDAR SOLICITUD TEMPORAL. Los temporales anteriores se migran agrupándolos por nombre de archivo y conservando sus cantidades. Las copias portables incluyen la biblioteca, sin trasladar solicitudes temporales a otro equipo.
 
 ## Salidas
 

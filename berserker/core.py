@@ -100,26 +100,65 @@ class Library:
         self.path=Path(path)
         try:
             self.data=json.loads((self.path if self.path.exists() else asset('biblioteca_inicial.json')).read_text(encoding='utf-8-sig'))
-            if self.data.get('schema')!=1 or not isinstance(self.data.get('locations'),dict) or not isinstance(self.data.get('rules'),dict):
-                raise ValueError('estructura no reconocida')
-            for rule in self.data['rules'].values():
-                if not isinstance(rule,dict) or not isinstance(rule.get('description'),str):
-                    raise ValueError('hay reglas de cantidad no válidas')
-                parse_multiplier(rule.get('multiplier'))
-            if any(v not in AREAS for v in self.data['locations'].values()):
-                raise ValueError('hay ubicaciones distintas de PT, ALMACEN y Eshop')
-        except (ValueError,OSError) as exc:
+            self._validate(self.data)
+        except (ValueError,OSError,TypeError,KeyError) as exc:
             raise ControlError(f'No se pudo leer tu biblioteca: {self.path}\n{exc}') from exc
 
-    def save(self):
-        self.path.parent.mkdir(parents=True,exist_ok=True)
-        fd,temporary=tempfile.mkstemp(prefix='.biblioteca-',dir=self.path.parent)
+    @staticmethod
+    def _validate(data):
+        if not isinstance(data,dict) or data.get('schema')!=1 or not isinstance(data.get('locations'),dict) or not isinstance(data.get('rules'),dict):
+            raise ValueError('estructura de biblioteca no reconocida')
+        for sku,area in data['locations'].items():
+            if not isinstance(sku,str) or not sku.strip():raise ValueError('hay ubicaciones sin SKU')
+            if area not in AREAS:raise ValueError('hay ubicaciones distintas de PT, ALMACEN y Eshop')
+        for rule in data['rules'].values():
+            if not isinstance(rule,dict) or not isinstance(rule.get('description'),str) or (rule.get('sku') is not None and not isinstance(rule['sku'],str)):
+                raise ValueError('hay reglas de cantidad no válidas')
+            parse_multiplier(rule.get('multiplier'))
+            if rule.get('corrected_sku'):canonical_sku(rule['corrected_sku'])
+
+    @staticmethod
+    def _write(path,data):
+        path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+        fd,temporary=tempfile.mkstemp(prefix='.biblioteca-',dir=path.parent)
         try:
             with os.fdopen(fd,'w',encoding='utf-8') as f:
-                json.dump(self.data,f,ensure_ascii=False,indent=2,sort_keys=True); f.flush(); os.fsync(f.fileno())
-            os.replace(temporary,self.path)
+                json.dump(data,f,ensure_ascii=False,indent=2,sort_keys=True);f.flush();os.fsync(f.fileno())
+            os.replace(temporary,path)
         finally:
             Path(temporary).unlink(missing_ok=True)
+
+    def save(self):
+        self._validate(self.data)
+        if self.path.is_file():
+            old=self.path.read_bytes()
+            if old==json.dumps(self.data,ensure_ascii=False,indent=2,sort_keys=True).encode('utf-8'):return
+            folder=self.path.parent/'Respaldos_reglas';folder.mkdir(parents=True,exist_ok=True)
+            backup=folder/('Reglas_'+datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')+'.json')
+            with backup.open('xb') as stream:stream.write(old)
+        self._write(self.path,self.data)
+
+    def export_rules(self,destination):
+        destination=Path(destination)
+        if destination.resolve()==self.path.resolve():raise ControlError('Elige otro nombre para exportar el respaldo de reglas.')
+        self._validate(self.data);self._write(destination,self.data)
+        return destination
+
+    def import_rules(self,source):
+        try:
+            incoming=json.loads(Path(source).read_text(encoding='utf-8-sig'));self._validate(incoming)
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            raise ControlError('No se pudieron importar las reglas. Tus reglas actuales se conservan.\n'+str(exc)) from exc
+        original=self.data
+        merged=json.loads(json.dumps(original))
+        merged['locations'].update(incoming['locations'])
+        # Rehacer las claves permite importar bibliotecas antiguas sin depender del orden del JSON.
+        for rule in incoming['rules'].values():
+            merged['rules'][rule_key(rule.get('sku'),rule['description'])]=rule
+        self.data=merged
+        try:self.save()
+        except Exception:self.data=original;raise
+        return {'rules':len(self.data['rules']),'locations':len(self.data['locations'])}
 
     def area(self,sku):
         return self.data['locations'].get(str(sku or '').strip().upper(),'PT')

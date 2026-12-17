@@ -93,5 +93,42 @@ class AccumulatorTests(unittest.TestCase):
         self.assertEqual(len(updated.records),1);self.assertEqual(updated.totals()['PT']['TMPN'],10)
         self.assertIn('Me hiciste terminar ... Bebe',(updated.snapshot/'PT_temporal.ahk').read_text(encoding='utf-8-sig'))
 
+    def test_counter_counts_files_with_many_orders_and_outputs_sum_only_skus_per_area(self):
+        def many(first,count,source,sold,multiplier):
+            orders=[Order(pack_id=str(first+i),products=[Product('TMPN',sold,f'{multiplier} Toalla')]) for i in range(count)]
+            orders[0].products.extend([Product('CTP',2,'1.25 Piezas'),Product('RTZ5',1,'2 Piezas')])
+            pdf=self.root/'entrada.pdf';txt=self.root/'guias.txt'
+            render_pdf(orders,pdf);txt.write_text(''.join(label(o.pack_id) for o in orders),encoding='utf-8')
+            return load_batch(pdf,txt,self.library,source)
+        # El mismo nombre de archivo no debe colapsar dos capturas distintas.
+        first=many(2000018000000001,12,'Etiqueta',1,10)
+        second=many(2000018000000101,8,'Etiqueta',2,5)
+        self.assertEqual(self.accumulator.add(first)['requests'],1)
+        self.assertEqual(len(self.accumulator.requests()),1);self.assertEqual(self.accumulator.requests()[0]['orders'],12)
+        self.assertEqual(self.accumulator.add(second)['requests'],2)
+        self.assertEqual(self.accumulator.add(first)['requests'],2)
+        self.assertEqual(len(self.accumulator.records),20)
+        reloaded=Accumulator(self.accumulator.folder);self.assertEqual(reloaded.request_count,2)
+        self.assertEqual(reloaded.totals()['PT']['TMPN'],200)
+        self.assertEqual(reloaded.totals()['ALMACEN']['CTP'],5)
+        self.assertEqual(reloaded.totals()['ESHOP']['RTZ5'],4)
+        out=reloaded.export(self.root/'salida')
+        for pattern,expected in [('PT_*.ahk','["TMPN", "200"]'),('ALMACEN_*.ahk','["CTP", "5"]')]:
+            script=next(out.glob(pattern)).read_text(encoding='utf-8-sig')
+            self.assertEqual(script.count('filas.Push'),1);self.assertIn(expected,script)
+        reloaded.remove_requests([reloaded.requests()[0]['key']]);self.assertEqual(reloaded.request_count,1)
+        self.assertEqual(len(reloaded.records),8)
+        reloaded.restore_previous();self.assertEqual(reloaded.request_count,2)
+
+    def test_previous_version_orders_are_migrated_by_source_without_losing_quantities(self):
+        first=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')]);first.source_name='Archivo A'
+        second=self.batch('2000018000000002',[Product('TMPN',2,'15 Toalla')]);second.source_name='Archivo B'
+        self.accumulator.add(first);self.accumulator.add(second)
+        path=self.accumulator.snapshot/'estado.json';data=json.loads(path.read_text(encoding='utf-8'))
+        for row in data['records']:row.pop('request_id')
+        data['version']='2026.12.15.1';path.write_text(json.dumps(data),encoding='utf-8')
+        migrated=Accumulator(self.accumulator.folder)
+        self.assertEqual(migrated.request_count,2);self.assertEqual(migrated.totals()['PT']['TMPN'],40)
+
 
 if __name__=='__main__':unittest.main()

@@ -61,7 +61,7 @@ def main():
         assert subprocess.run(temporary_args,timeout=90).returncode==0
         from berserker.accumulator import Accumulator
         accumulated=Accumulator(lib.path.parent/'Solicitudes_temporales')
-        assert len(accumulated.records)==3 and accumulated.totals()['PT']['TMPN']==__import__('decimal').Decimal('3.1')
+        assert len(accumulated.records)==3 and accumulated.request_count==2 and accumulated.totals()['PT']['TMPN']==__import__('decimal').Decimal('3.1')
         assert subprocess.run([str(exe),'--sin-ventana','--biblioteca',str(lib.path),'--reunir-temporales','--salida',str(root/'reunidos')],timeout=90).returncode==0
         combined=next((root/'reunidos').glob('Berserker_reunidos_*'))
         assert '["TMPN", "3.1"]' in next(combined.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')

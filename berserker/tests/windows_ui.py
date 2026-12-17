@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory() as d:
     try:
         app.batch=load_batch(pdf,txt,lib);app.pdf=pdf;app.txt=txt;app.pdf_name.set(pdf.name);app.txt_name.set(txt.name);app.refresh();root.update()
         assert len(app.tree.get_children())==3
+        assert app.pending_filter.cget('text')=='Por confirmar'
         assert sum(p.pending for p in app.batch.items)==1
         assert '20' in app.total_text.get() and '1 pendientes' in app.total_text.get()
         sort_table(app.tree,'sku')
@@ -54,6 +55,21 @@ with tempfile.TemporaryDirectory() as d:
         assert app.batch.items[2].sku=='PRUEBA-25'
         assert '20,25' in app.total_text.get()
         assert parse_multiplier(Library(lib.path).data['rules'][rule_key('MT145X300LG-18','Mantel Rectangular 300 X 150')]['multiplier'])==Decimal('0.25')
+        app.show_page('library');root.update()
+        assert 'guardadas: 1' in app.library_summary.get()
+        backup=folder/'Reglas_exportadas.json'
+        with patch('berserker.ui.filedialog.asksaveasfilename',return_value=str(backup)),patch('berserker.ui.messagebox.showinfo'):
+            app.export_rules();deadline=time.monotonic()+15
+            while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+            assert backup.is_file() and Library(backup).data['rules']==lib.data['rules']
+        imported=Library(folder/'otras_reglas.json');imported.set_rule('NUEVO','Presentación nueva','1.25')
+        with patch('berserker.ui.filedialog.askopenfilename',return_value=str(imported.path)),patch('berserker.ui.messagebox.showinfo'):
+            app.import_rules();deadline=time.monotonic()+15
+            while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+            assert 'guardadas: 2' in app.library_summary.get()
+            assert len(lib.data['rules'])==2
+            assert list((lib.path.parent/'Respaldos_reglas').glob('*.json'))
+        app.show_page('process')
         with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')) as chooser,patch('berserker.ui.open_path'):
             app.generate();deadline=time.monotonic()+15
             while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
@@ -70,7 +86,9 @@ with tempfile.TemporaryDirectory() as d:
         app.add_current();deadline=time.monotonic()+15
         while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
         assert not app.busy and len(app.accumulator.records)==1
-        assert app.pages['group'].winfo_ismapped()
+        assert app.pages['process'].winfo_ismapped()
+        assert app.stats[2].cget('text')=='1' and app.group_summary.get()=='Solicitudes guardadas: 1'
+        assert len(app.group_tree.get_children())==1
         app.show_page('process')
         source=folder/'Etiqueta Original.zip'
         with zipfile.ZipFile(source,'w') as archive:
@@ -93,6 +111,9 @@ with tempfile.TemporaryDirectory() as d:
         app.batch=load_batch(pdf,txt,lib);app.show_page('process');app.refresh();app.add_current();deadline=time.monotonic()+15
         while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
         assert len(Accumulator(app.accumulator.folder).records)==2
+        assert app.accumulator.request_count==2 and app.group_summary.get()=='Solicitudes guardadas: 2'
+        assert len(app.group_tree.get_children())==2 and 'identity' not in app.group_tree.cget('columns')
+        assert app.process_export_button.cget('text')=='ARROJAR SOLICITUDES'
         assert app.accumulator.totals()['PT']['TMPN']==40
         with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'reunidos')),patch('berserker.ui.open_path'):
             app.export_group();deadline=time.monotonic()+15
@@ -112,6 +133,8 @@ with tempfile.TemporaryDirectory() as d:
             assert app.tree.winfo_height()>60
             assert app.group_add_button.winfo_ismapped()
             assert app.group_add_button.winfo_rootx()+app.group_add_button.winfo_width()<=root.winfo_rootx()+root.winfo_width()
+            assert app.process_export_button.winfo_ismapped()
+            assert app.process_export_button.winfo_rootx()+app.process_export_button.winfo_width()<=root.winfo_rootx()+root.winfo_width()
         root.geometry('984x668+20+10');root.update()
         bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
         ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')

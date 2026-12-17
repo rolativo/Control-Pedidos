@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -27,10 +28,27 @@ class Accumulator:
                 snapshot=self.folder/name
                 data=json.loads((snapshot/'estado.json').read_text(encoding='utf-8'))
                 if data.get('schema')!=1 or not isinstance(data.get('records'),list):raise ValueError('Estructura no válida')
-                self._validate(data['records']);self.records=data['records'];self.snapshot=snapshot
-                if data.get('version')!=VERSION:self._commit(self.records)
+                records=self._with_requests(data['records'])
+                self._validate(records);self.records=records;self.snapshot=snapshot
+                if data.get('version')!=VERSION or records!=data['records']:self._commit(self.records)
             except (ValueError,KeyError,TypeError,OSError) as exc:
                 raise ControlError('No se pudieron leer las solicitudes temporales. Tus archivos se conservan en '+str(self.folder)+'\n'+str(exc)) from exc
+
+    @staticmethod
+    def _request_id(orders):
+        identifiers=sorted(tuple(sorted(order_ids(order))) for order in orders)
+        return hashlib.sha256(json.dumps(identifiers).encode('utf-8')).hexdigest()
+
+    @classmethod
+    def _with_requests(cls,records):
+        """Agrupar los temporales de versiones anteriores por archivo, sin perder pedidos."""
+        result=json.loads(json.dumps(records));by_source=defaultdict(list)
+        for record in result:
+            if not record.get('request_id'):by_source[record['source']].append(record)
+        for rows in by_source.values():
+            request_id=cls._request_id([Order(**row['order']) for row in rows])
+            for row in rows:row['request_id']=request_id
+        return result
 
     @staticmethod
     def _validate(records):
@@ -38,6 +56,7 @@ class Accumulator:
         for record in records:
             if not re.fullmatch(r'[0-9a-f]{32}',record['key']) or record['key'] in keys:raise ValueError('Pedido temporal no válido')
             keys.add(record['key'])
+            if not re.fullmatch(r'[0-9a-f]{64}',record['request_id']):raise ValueError('Archivo temporal no válido')
             order=Order(**record['order']);ids=set(order_ids(order))
             if not ids or identifiers&ids:raise ValueError('Pedidos temporales con identificadores repetidos')
             identifiers.update(ids)
@@ -59,6 +78,18 @@ class Accumulator:
         return Batch(orders,items,'','Solicitudes reunidas',0)
 
     def totals(self):return self.as_batch().totals()
+
+    def requests(self):
+        """Una fila y un contador por archivo capturado, aunque tenga muchos pedidos."""
+        groups={}
+        for row in self.records:
+            group=groups.setdefault(row['request_id'],{'key':row['request_id'],'source':row['source'],'orders':0,'products':0,'total':Decimal(0)})
+            group['orders']+=1;group['products']+=len(row['items'])
+            group['total']+=sum(item['sold']*parse_multiplier(item['multiplier']) for item in row['items'])
+        return list(groups.values())
+
+    @property
+    def request_count(self):return len(self.requests())
 
     def _commit(self,records):
         self._validate(records);self.folder.mkdir(parents=True,exist_ok=True)
@@ -86,9 +117,10 @@ class Accumulator:
     def add(self,batch):
         validate_items(batch);transform(batch)
         records=json.loads(json.dumps(self.records));added=updated=unchanged=0
+        request_id=self._request_id(batch.orders)
         for n,order in enumerate(batch.orders):
             incoming={'order':{field:getattr(order,field) for field in ('sale','pack_id','shipping_id')},
-                      'source':batch.source_name,'saved_at':datetime.now().isoformat(timespec='seconds'),
+                      'source':batch.source_name,'request_id':request_id,'saved_at':datetime.now().isoformat(timespec='seconds'),
                       'items':[{'sku':canonical_sku(p.sku),'sold':p.sold,'multiplier':quantity_text(p.multiplier),
                                 'area':p.area,'description':p.product.description} for p in batch.items if p.order_index==n]}
             ids=set(order_ids(order));matches=[i for i,row in enumerate(records) if ids&set(order_ids(Order(**row['order'])))]
@@ -99,22 +131,26 @@ class Accumulator:
                     if incoming['order'][field] is None:incoming['order'][field]=value
                     elif value and incoming['order'][field]!=value:
                         raise ControlError('Un pedido temporal tiene identificadores incompatibles:\n'+order_identity(order))
-                if old['order']==incoming['order'] and old['items']==incoming['items']:
+                if old['order']==incoming['order'] and old['items']==incoming['items'] and old['request_id']==request_id:
                     unchanged+=1;continue
                 incoming['key']=old['key'];records[index]=incoming;updated+=1
             else:
                 incoming['key']=uuid4().hex;records.append(incoming);added+=1
         if added or updated:self._commit(records)
-        return {'added':added,'updated':updated,'unchanged':unchanged}
+        return {'added':added,'updated':updated,'unchanged':unchanged,'requests':self.request_count}
 
     def remove(self,keys):
         keys=set(keys);records=[row for row in self.records if row['key'] not in keys]
         if len(records)!=len(self.records):self._commit(records)
 
+    def remove_requests(self,keys):
+        keys=set(keys)
+        self.remove([row['key'] for row in self.records if row['request_id'] in keys])
+
     def restore_previous(self):
         versions=sorted((p for p in self.folder.glob('lote_*') if p.is_dir() and p!=self.snapshot),key=lambda p:p.stat().st_mtime,reverse=True)
         if not versions:raise ControlError('Todavía no hay una versión anterior de la agrupación.')
-        data=json.loads((versions[0]/'estado.json').read_text(encoding='utf-8'));self._commit(data['records'])
+        data=json.loads((versions[0]/'estado.json').read_text(encoding='utf-8'));self._commit(self._with_requests(data['records']))
 
     def export(self,output_root=None):
         if not self.records:raise ControlError('Primero guarda una solicitud temporal.')
@@ -127,7 +163,7 @@ class Accumulator:
             for area in ('PT','ALMACEN'):
                 if totals[area]:(stage/f'{area}_reunido_{sequence:03d}.ahk').write_text(ahk_text(totals[area]),encoding='utf-8-sig',newline='')
             if totals['ESHOP']:render_eshop(self.as_batch(),stage/f'Eshop_reunido_{sequence:03d}.pdf')
-            report=['SOLICITUDES REUNIDAS',f'Pedidos: {len(self.records)}','TOTAL GENERAL: '+quantity_text(sum(sum(rows.values()) for rows in totals.values()))]
+            report=['SOLICITUDES REUNIDAS',f'Solicitudes guardadas: {self.request_count}',f'Pedidos: {len(self.records)}','TOTAL GENERAL: '+quantity_text(sum(sum(rows.values()) for rows in totals.values()))]
             for area,rows in totals.items():
                 report.append(area);report.extend(f'{sku}\t{quantity_text(value)}' for sku,value in rows.items())
             report.append('\nPEDIDOS INCLUIDOS')

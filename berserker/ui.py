@@ -76,7 +76,7 @@ class App:
         self.label(self.side,'BERSERKER',20 if self.compact else 25,True,bg=INK,fg=WHITE).pack(anchor='w',padx=18,pady=(25,2))
         self.label(self.side,'CONTROL · GUÍAS · AHK',9,bg=INK,fg='#bbbbbb').pack(anchor='w',padx=20)
         self.nav={}
-        for key,title in [('process','01  PROCESAR PEDIDOS'),('group','02  AGRUPAR SOLICITUDES'),('library','03  BIBLIOTECA'),('copies','04  COPIAS ACTUALIZADAS')]:
+        for key,title in [('process','01  PROCESAR PEDIDOS'),('group','02  SOLICITUDES GUARDADAS'),('library','03  BIBLIOTECA'),('copies','04  COPIAS ACTUALIZADAS')]:
             button=tk.Button(self.side,text=title,command=lambda k=key:self.show_page(k),font=('Segoe UI',8 if self.compact else 9,'bold'),
                        bg=INK,fg=WHITE,activebackground=WHITE,activeforeground=INK,relief='solid',bd=1,
                        padx=8,pady=8 if self.compact else 12,anchor='w',cursor='hand2')
@@ -146,18 +146,19 @@ class App:
         self.button(body,'ABRIR ZIP',lambda:self.choose('zip')).grid(row=0,column=2,rowspan=2,padx=(12,0))
         self.statrow=tk.Frame(page,bg=PAPER);self.statrow.pack(fill='x',pady=10 if self.compact else 16)
         self.stats=[]
-        for caption in ('PEDIDOS','PRODUCTOS','AHK POR ÁREA','POR REVISAR'):
+        for caption in ('PEDIDOS','PRODUCTOS','SOLICITUDES GUARDADAS','POR CONFIRMAR'):
             frame=tk.Frame(self.statrow,bg=WHITE,highlightbackground=INK,highlightthickness=2)
             frame.pack(side='left',fill='x',expand=True,padx=(0,8))
             value=self.label(frame,'—',17 if self.compact else 20,True,bg=WHITE);value.pack(anchor='w',padx=13,pady=(5 if self.compact else 8,0))
             self.label(frame,caption,8,True,bg=WHITE).pack(anchor='w',padx=13,pady=(1,8));self.stats.append(value)
+        self.stats[2].configure(text=str(self.accumulator.request_count))
         review,body=self.panel(page,'02 / REVISA ANTES DE GENERAR');review.pack(fill='both',expand=True)
         bar=tk.Frame(body,bg=WHITE);bar.pack(fill='x',pady=(0,8))
         self.pending_only=tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar,text='Solo pendientes',variable=self.pending_only,command=self.refresh).pack(side='left')
-        self.button(bar,'CORREGIR SELECCIONADO',self.edit_selected).pack(side='right')
+        self.pending_filter=ttk.Checkbutton(bar,text='Por confirmar',variable=self.pending_only,command=self.refresh);self.pending_filter.pack(side='left')
+        self.button(bar,'EDITAR PRODUCTO',self.edit_selected).pack(side='right')
         self.button(bar,'TOTALES POR SKU',self.show_totals).pack(side='right',padx=8)
-        self.group_add_button=self.button(bar,'GUARDAR TEMPORAL',self.add_current);self.group_add_button.pack(side='right',padx=(0,5))
+        self.group_add_button=self.button(bar,'GUARDAR SOLICITUD TEMPORAL',self.add_current);self.group_add_button.pack(side='right',padx=(0,5))
         columns=('number','sku','sold','multiple','total','area','state')
         self.tree=ttk.Treeview(body,columns=columns,show='headings',height=7,selectmode='browse')
         for key,title,width in zip(columns,('PEDIDO','SKU','VENDIDOS','CONTENIDO','TOTAL','ÁREA','ESTADO'),(65,160,75,85,70,90,95)):
@@ -175,6 +176,7 @@ class App:
         self.label(self.bottom,textvariable=self.status,size=9,fg=MUTED,wraplength=300 if self.compact else 520).pack(side='left',fill='x',expand=True)
         self.generate_button=self.button(self.bottom,'GENERAR ARCHIVOS  →',self.generate,True);self.generate_button.pack(side='right')
         self.open_button=self.button(self.bottom,'CARPETA',self.open_result);self.open_button.pack(side='right',padx=8);self.open_button.configure(state='disabled')
+        self.process_export_button=self.button(self.bottom,'ARROJAR SOLICITUDES',self.export_group);self.process_export_button.pack(side='right')
 
     def choose(self,kind):
         if self.busy:return
@@ -202,8 +204,7 @@ class App:
         sold=sum(item.sold or 0 for item in self.batch.items)
         pending=sum(item.pending for item in self.batch.items)
         self.total_text.set('TOTAL GENERAL: '+quantity_text(total,grouped=True)+'  ·  VENDIDOS: '+quantity_text(sold,grouped=True)+(f'  ·  {pending} pendientes sin sumar' if pending else ''))
-        totals=self.batch.totals();areas=' + '.join(a for a in ('PT','ALMACEN') if totals[a]) or '—'
-        for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),areas,sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
+        for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),self.accumulator.request_count,sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
         self.status.set('Revisa los productos pendientes. Las descripciones del control se limitan a 60 caracteres.')
 
     def edit_selected(self):
@@ -246,43 +247,49 @@ class App:
 
     def make_group(self):
         page=tk.Frame(self.main,bg=PAPER);self.pages['group']=page
-        self.header(page,'REÚNE TUS SOLICITUDES.','Guarda cada solicitud y genera un AHK reunido por área.')
+        self.header(page,'SOLICITUDES GUARDADAS.','Una fila por archivo. Al arrojar, los SKU repetidos se suman por área.')
         bar=tk.Frame(page,bg=PAPER);bar.pack(fill='x',pady=(0,10))
-        self.button(bar,'GUARDAR SOLICITUD ACTUAL',self.add_current,True).pack(side='left')
-        self.button(bar,'CARPETA TEMPORAL',self.open_temporary).pack(side='left',padx=8)
-        self.group_summary=tk.StringVar();self.label(page,textvariable=self.group_summary,size=11,bold=True,wraplength=680).pack(anchor='w',pady=10)
-        columns=('source','identity','products','total')
-        self.group_tree=ttk.Treeview(page,columns=columns,show='headings',selectmode='extended')
-        sortable(self.group_tree,[('source','ARCHIVO'),('identity','VENTA / PACK / ENVÍO'),('products','PRODUCTOS'),('total','TOTAL')],('products','total'))
-        for col,width in zip(columns,(170,310,90,95)):self.group_tree.column(col,width=width,minwidth=55,stretch=col in ('source','identity'))
+        self.button(bar,'GUARDAR SOLICITUD TEMPORAL',self.add_current,True).pack(side='left')
+        self.group_summary=tk.StringVar();self.label(page,textvariable=self.group_summary,size=20,bold=True,wraplength=680).pack(anchor='w',pady=10)
+        self.group_details=tk.StringVar();self.label(page,textvariable=self.group_details,size=10,fg=MUTED).pack(anchor='w',pady=(0,10))
+        columns=('source','orders','products','total')
+        container=tk.Frame(page,bg=PAPER)
+        self.group_tree=ttk.Treeview(container,columns=columns,show='headings',selectmode='extended')
+        sortable(self.group_tree,[('source','ARCHIVO GUARDADO'),('orders','PEDIDOS'),('products','PRODUCTOS'),('total','TOTAL')],('orders','products','total'))
+        for col,width in zip(columns,(370,90,90,110)):self.group_tree.column(col,width=width,minwidth=55,stretch=col=='source')
+        scrollbar=ttk.Scrollbar(container,orient='vertical',command=self.group_tree.yview);self.group_tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right',fill='y');self.group_tree.pack(fill='both',expand=True)
         bottom=tk.Frame(page,bg=PAPER);bottom.pack(side='bottom',fill='x',pady=14)
-        self.button(bottom,'QUITAR SELECCIONADOS',self.remove_group).pack(side='left')
+        self.button(bottom,'QUITAR ARCHIVO',self.remove_group).pack(side='left')
         self.button(bottom,'DESHACER',self.undo_group).pack(side='left',padx=8)
-        self.group_export_button=self.button(bottom,'GENERAR REUNIDOS',self.export_group,True);self.group_export_button.pack(side='right')
-        self.label(page,'Los temporales se conservan al cerrar. Un pedido repetido se actualiza; sus cantidades no se duplican.\nPT y ALMACEN se reúnen por separado. Eshop se entrega en PDF. Ctrl+A selecciona todos.',9,fg=MUTED,wraplength=680).pack(side='bottom',anchor='w',pady=8)
-        self.group_tree.pack(fill='both',expand=True)
+        self.group_export_button=self.button(bottom,'ARROJAR SOLICITUDES',self.export_group,True);self.group_export_button.pack(side='right')
+        self.label(page,'Arroja un AHK de PT, otro de ALMACEN y un PDF de Eshop, cuando correspondan.\nLa lista se conserva hasta que quites los archivos. Ctrl+A selecciona todos.',9,fg=MUTED,wraplength=680).pack(side='bottom',anchor='w',pady=8)
+        container.pack(fill='both',expand=True)
         self.group_tree.bind('<Control-a>',lambda event:self.group_tree.selection_set(self.group_tree.get_children()))
         self.refresh_group()
 
     def refresh_group(self):
         self.group_tree.delete(*self.group_tree.get_children())
-        for record in self.accumulator.records:
-            total=sum(row['sold']*parse_multiplier(row['multiplier']) for row in record['items'])
-            self.group_tree.insert('','end',iid=record['key'],values=(record['source'],order_identity(Order(**record['order'])),len(record['items']),quantity_text(total)))
+        for request in self.accumulator.requests():
+            self.group_tree.insert('','end',iid=request['key'],values=(request['source'],request['orders'],request['products'],quantity_text(request['total'])))
         sort_table(self.group_tree,repeat=True)
         totals=self.accumulator.totals();total=sum(sum(rows.values()) for rows in totals.values())
-        self.group_summary.set(f'{len(self.accumulator.records)} pedidos guardados  ·  TOTAL GENERAL: '+quantity_text(total,grouped=True))
+        self.group_summary.set(f'Solicitudes guardadas: {self.accumulator.request_count}')
+        self.group_details.set(f'{len(self.accumulator.records)} pedidos incluidos  ·  Total general: '+quantity_text(total,grouped=True))
+        self.stats[2].configure(text=str(self.accumulator.request_count))
 
     def add_current(self):
         if self.busy:return
         if not self.batch:messagebox.showinfo('Selecciona archivos','Primero carga una solicitud en Procesar pedidos.',parent=self.root);return
+        if any(item.pending for item in self.batch.items):
+            self.pending_only.set(True);self.refresh();messagebox.showinfo('Por confirmar','Confirma los productos marcados antes de guardar la solicitud.',parent=self.root);return
         snapshot=copy.deepcopy(self.batch)
         self.work(lambda:self.accumulator.add(snapshot),'group_add')
 
     def remove_group(self):
         if self.busy:return
         keys=self.group_tree.selection()
-        if keys:self.work(lambda:self.accumulator.remove(keys),'group_remove')
+        if keys:self.work(lambda:self.accumulator.remove_requests(keys),'group_remove')
 
     def undo_group(self):
         if not self.busy:self.work(self.accumulator.restore_previous,'group_remove')
@@ -293,12 +300,19 @@ class App:
     def export_group(self):
         if self.busy:return
         if not self.accumulator.records:messagebox.showinfo('Sin solicitudes','Guarda primero una solicitud temporal.',parent=self.root);return
-        folder=filedialog.askdirectory(parent=self.root,title='Carpeta de archivos reunidos',initialdir=str(downloads_folder()))
+        folder=filedialog.askdirectory(parent=self.root,title='Arrojar solicitudes: carpeta de salida',initialdir=str(downloads_folder()))
         if folder:self.work(lambda:self.accumulator.export(folder),'group_export')
 
     def make_library(self):
         page=tk.Frame(self.main,bg=PAPER);self.pages['library']=page
         self.header(page,'TU BIBLIOTECA.','Modifica las ubicaciones y las reglas que quieres conservar.')
+        self.library_summary=tk.StringVar();self.label(page,textvariable=self.library_summary,size=11,bold=True).pack(anchor='w',pady=(0,7))
+        backup_bar=tk.Frame(page,bg=PAPER);backup_bar.pack(fill='x',pady=(0,10))
+        self.button(backup_bar,'EXPORTAR REGLAS',self.export_rules,True).pack(side='left')
+        self.button(backup_bar,'IMPORTAR REGLAS',self.import_rules).pack(side='left',padx=8)
+        self.button(backup_bar,'CARPETA DE REGLAS',self.open_library).pack(side='left')
+        self.library_path=tk.StringVar(value='Archivo activo: '+str(self.library.path))
+        self.label(page,textvariable=self.library_path,size=8,fg=MUTED,wraplength=680).pack(anchor='w',pady=(0,10))
         tabs=ttk.Notebook(page);tabs.pack(fill='both',expand=True)
         locations=tk.Frame(tabs,bg=PAPER,padx=12,pady=14);rules=tk.Frame(tabs,bg=PAPER,padx=12,pady=14)
         tabs.add(locations,text='UBICACIONES');tabs.add(rules,text='REGLAS DE CANTIDAD')
@@ -320,6 +334,7 @@ class App:
 
     def refresh_library(self):
         if not hasattr(self,'locations'):return
+        self.library_summary.set(f"Reglas de cantidad guardadas: {len(self.library.data['rules'])}  ·  Ubicaciones: {len(self.library.data['locations'])}")
         self.locations.delete(*self.locations.get_children())
         query=self.search.get().casefold()
         for sku,area in sorted(self.library.data['locations'].items()):
@@ -331,6 +346,20 @@ class App:
         selected=self.locations.selection()
         if selected:
             sku,area=self.locations.item(selected[0],'values');self.location_sku.set(sku);self.location_area.set(area)
+
+    def export_rules(self):
+        if self.busy:return
+        from datetime import datetime
+        path=filedialog.asksaveasfilename(parent=self.root,title='Exportar reglas y ubicaciones',defaultextension='.json',filetypes=[('Respaldo de reglas','*.json')],initialdir=str(downloads_folder()),initialfile='Reglas_Berserker_'+datetime.now().strftime('%Y-%m-%d_%H-%M-%S')+'.json')
+        if path:self.work(lambda:self.library.export_rules(path),'rules_export')
+
+    def import_rules(self):
+        if self.busy:return
+        path=filedialog.askopenfilename(parent=self.root,title='Importar reglas: agregar y actualizar coincidencias',filetypes=[('Respaldo de reglas','*.json')])
+        if path:self.work(lambda:self.library.import_rules(path),'rules_import')
+
+    def open_library(self):
+        self.library.path.parent.mkdir(parents=True,exist_ok=True);open_path(self.library.path.parent)
 
     def save_location(self):
         if self.busy:return
@@ -388,7 +417,7 @@ class App:
     def work(self,command,kind):
         if self.busy:return
         self.busy=True
-        for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button):button.configure(state='disabled')
+        for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button,self.process_export_button):button.configure(state='disabled')
         self.status.set('Preparando archivos…');self.copy_status.set('Preparando copia…' if kind=='copy' else 'Tus cambios se conservan en la biblioteca.')
         def worker():
             try:self.events.put((kind,True,command()))
@@ -398,7 +427,7 @@ class App:
     def poll(self):
         try:
             kind,ok,value=self.events.get_nowait();self.busy=False
-            for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button):button.configure(state='normal')
+            for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button,self.process_export_button):button.configure(state='normal')
             if not ok:self.error(value)
             elif kind=='load':self.batch=value;self.result=None;self.open_button.configure(state='disabled');self.refresh()
             elif kind=='generate':
@@ -409,10 +438,14 @@ class App:
                 if warning:messagebox.showwarning('Archivos generados',warning,parent=self.root)
             elif kind=='copy':self.copy_status.set('Copia guardada: '+str(value));open_path(value.parent)
             elif kind=='group_add':
-                self.refresh_group();self.show_page('group')
-                self.status.set(f"Temporales: {value['added']} nuevos, {value['updated']} actualizados y {value['unchanged']} sin cambios.")
+                self.refresh_group()
+                self.status.set(f"Solicitudes guardadas: {value['requests']}. Carga el siguiente archivo o presiona Arrojar solicitudes.")
             elif kind=='group_remove':self.refresh_group()
             elif kind=='group_export':self.result=value;self.open_button.configure(state='normal');self.status.set('Reunidos guardados: '+str(value));open_path(value)
+            elif kind=='rules_export':
+                self.refresh_library();messagebox.showinfo('Reglas exportadas',f"Reglas guardadas: {len(self.library.data['rules'])}\nUbicaciones: {len(self.library.data['locations'])}\nRespaldo: {value}",parent=self.root)
+            elif kind=='rules_import':
+                self.refresh_library();messagebox.showinfo('Reglas importadas',f"Reglas guardadas: {value['rules']}\nUbicaciones: {value['locations']}\nSe conservaron las reglas que no estaban en el respaldo importado.",parent=self.root)
         except queue.Empty:pass
         self.root.after(100,self.poll)
 
