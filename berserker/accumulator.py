@@ -1,10 +1,9 @@
-"""Solicitudes persistentes y AHK reunidos, sin ejecutar ningún script."""
-from collections import defaultdict
+"""Solicitudes de la sesión actual y salidas adicionales reunidas por área."""
+from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal
 import json
 import hashlib
-import os
 from pathlib import Path
 import re
 import shutil
@@ -12,43 +11,42 @@ import tempfile
 from uuid import uuid4
 
 from control import ControlError,Order,Product,order_ids,order_identity
-from berserker import VERSION
 from berserker.core import (AREAS,Batch,Item,ahk_text,canonical_sku,downloads_folder,
                             parse_multiplier,quantity_text,render_eshop,transform,validate_items)
 
 
 class Accumulator:
-    def __init__(self,folder):
-        self.folder=Path(folder);self.records=[];self.snapshot=None
-        pointer=self.folder/'actual.json'
-        if pointer.exists():
-            try:
-                name=json.loads(pointer.read_text(encoding='utf-8'))['snapshot']
-                if not re.fullmatch(r'lote_[0-9a-f]{32}',name):raise ValueError('Referencia no válida')
-                snapshot=self.folder/name
-                data=json.loads((snapshot/'estado.json').read_text(encoding='utf-8'))
-                if data.get('schema')!=1 or not isinstance(data.get('records'),list):raise ValueError('Estructura no válida')
-                records=self._with_requests(data['records'])
-                self._validate(records);self.records=records;self.snapshot=snapshot
-                if data.get('version')!=VERSION or records!=data['records']:self._commit(self.records)
-            except (ValueError,KeyError,TypeError,OSError) as exc:
-                raise ControlError('No se pudieron leer las solicitudes temporales. Tus archivos se conservan en '+str(self.folder)+'\n'+str(exc)) from exc
+    def __init__(self,folder=None):
+        # La carpeta solo identifica la caché obsoleta que se debe retirar.
+        # Las nuevas solicitudes y el historial viven exclusivamente en memoria.
+        self.folder=Path(folder) if folder is not None else None
+        self.records=[];self.previous=None;self.cleanup_warning=''
+        self._purge_legacy()
+
+    def _purge_legacy(self):
+        if self.folder is None or not self.folder.is_dir():return
+        try:
+            for path in self.folder.iterdir():
+                generated=re.fullmatch(r'lote_[0-9a-f]{32}|\.solicitudes-[a-z0-9_-]+',path.name)
+                if generated:
+                    if path.is_symlink():path.unlink()
+                    elif path.is_dir():shutil.rmtree(path)
+                elif path.name=='actual.json' or path.name.startswith('.actual-'):
+                    if path.is_file() or path.is_symlink():path.unlink()
+            if not any(self.folder.iterdir()):self.folder.rmdir()
+        except OSError as exc:
+            self.cleanup_warning='No se pudo borrar parte de la caché anterior. La sesión actual comienza vacía. '+str(exc)
+
+    def clear(self):
+        self.records=[];self.previous=None
+        self._purge_legacy()
+
+    def close(self):self.clear()
 
     @staticmethod
     def _request_id(orders):
         identifiers=sorted(tuple(sorted(order_ids(order))) for order in orders)
         return hashlib.sha256(json.dumps(identifiers).encode('utf-8')).hexdigest()
-
-    @classmethod
-    def _with_requests(cls,records):
-        """Agrupar los temporales de versiones anteriores por archivo, sin perder pedidos."""
-        result=json.loads(json.dumps(records));by_source=defaultdict(list)
-        for record in result:
-            if not record.get('request_id'):by_source[record['source']].append(record)
-        for rows in by_source.values():
-            request_id=cls._request_id([Order(**row['order']) for row in rows])
-            for row in rows:row['request_id']=request_id
-        return result
 
     @staticmethod
     def _validate(records):
@@ -92,27 +90,8 @@ class Accumulator:
     def request_count(self):return len(self.requests())
 
     def _commit(self,records):
-        self._validate(records);self.folder.mkdir(parents=True,exist_ok=True)
-        stage=Path(tempfile.mkdtemp(prefix='.solicitudes-',dir=self.folder))
-        snapshot=self.folder/('lote_'+uuid4().hex);pointer_temp=None
-        try:
-            (stage/'estado.json').write_text(json.dumps({'schema':1,'version':VERSION,'records':records},ensure_ascii=False,indent=2),encoding='utf-8')
-            totals=self.as_batch(records).totals()
-            for area in ('PT','ALMACEN'):
-                if totals[area]:(stage/f'{area}_temporal.ahk').write_text(ahk_text(totals[area]),encoding='utf-8-sig',newline='')
-            stage.rename(snapshot)
-            fd,name=tempfile.mkstemp(prefix='.actual-',dir=self.folder);pointer_temp=Path(name)
-            with os.fdopen(fd,'w',encoding='utf-8') as stream:
-                json.dump({'snapshot':snapshot.name},stream);stream.flush();os.fsync(stream.fileno())
-            os.replace(pointer_temp,self.folder/'actual.json')
-        except Exception:
-            shutil.rmtree(stage,ignore_errors=True);shutil.rmtree(snapshot,ignore_errors=True);raise
-        finally:
-            if pointer_temp:pointer_temp.unlink(missing_ok=True)
-        self.records=records;self.snapshot=snapshot
-        # Conservar una versión anterior permite recuperar un lote retirado por error.
-        versions=sorted((p for p in self.folder.glob('lote_*') if p.is_dir() and p!=snapshot),key=lambda p:p.stat().st_mtime,reverse=True)
-        for old in versions[1:]:shutil.rmtree(old,ignore_errors=True)
+        self._validate(records)
+        self.previous=deepcopy(self.records);self.records=deepcopy(records)
 
     def add(self,batch):
         validate_items(batch);transform(batch)
@@ -148,9 +127,8 @@ class Accumulator:
         self.remove([row['key'] for row in self.records if row['request_id'] in keys])
 
     def restore_previous(self):
-        versions=sorted((p for p in self.folder.glob('lote_*') if p.is_dir() and p!=self.snapshot),key=lambda p:p.stat().st_mtime,reverse=True)
-        if not versions:raise ControlError('Todavía no hay una versión anterior de la agrupación.')
-        data=json.loads((versions[0]/'estado.json').read_text(encoding='utf-8'));self._commit(self._with_requests(data['records']))
+        if self.previous is None:raise ControlError('Todavía no hay una acción anterior en esta sesión.')
+        self.records,self.previous=deepcopy(self.previous),deepcopy(self.records)
 
     def export(self,output_root=None):
         if not self.records:raise ControlError('Primero guarda una solicitud temporal.')

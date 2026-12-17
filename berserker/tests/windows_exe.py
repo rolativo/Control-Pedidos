@@ -52,20 +52,11 @@ def main():
         assert '["TMPN", "0.1"]' in next(zipfolder.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')
         with fitz.open(next(zipfolder.glob('Eshop_*.pdf'))) as document:text=''.join(p.get_text() for p in document)
         assert '0,25' in text
-        # Temporales reales: sobreviven entre procesos y no duplican el mismo pedido.
-        temporary_args=[str(exe),'--sin-ventana','--pdf',str(pdf),'--txt',str(txt),'--biblioteca',str(lib.path),'--guardar-temporal']
-        assert subprocess.run(temporary_args,timeout=90).returncode==0
-        assert subprocess.run(temporary_args,timeout=90).returncode==0
-        render_pdf([Order(pack_id='2000018000000003',products=[Product('TMPN',3,'1 Pieza'),Product('CTP',2,'1 Pieza')])],pdf)
-        txt.write_text(label('2000018000000003'),encoding='utf-8')
-        assert subprocess.run(temporary_args,timeout=90).returncode==0
-        from berserker.accumulator import Accumulator
-        accumulated=Accumulator(lib.path.parent/'Solicitudes_temporales')
-        assert len(accumulated.records)==3 and accumulated.request_count==2 and accumulated.totals()['PT']['TMPN']==__import__('decimal').Decimal('3.1')
-        assert subprocess.run([str(exe),'--sin-ventana','--biblioteca',str(lib.path),'--reunir-temporales','--salida',str(root/'reunidos')],timeout=90).returncode==0
-        combined=next((root/'reunidos').glob('Berserker_reunidos_*'))
-        assert '["TMPN", "3.1"]' in next(combined.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')
-        assert len(list(combined.glob('*.ahk')))==2
+        # No existe un modo de reanudar temporales desde otro proceso.
+        temporary_args=[str(exe),'--sin-ventana','--biblioteca',str(lib.path),'--salida',str(root/'sesiones_cli')]
+        for flag in ('--guardar-temporal','--reunir-temporales'):
+            assert subprocess.run(temporary_args+[flag],timeout=90).returncode==1
+        assert not (lib.path.parent/'Solicitudes_temporales').exists()
         # Cantidad incierta: debe registrar error y no publicar un conjunto.
         render_pdf([Order(pack_id='2000018000000001',products=[Product('RTZ5',1,'5 Kilos Retazos')])],pdf)
         txt.write_text(label('2000018000000001'),encoding='utf-8')

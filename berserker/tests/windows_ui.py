@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as d:
                 Product('CTP',2,'5 Cobija Tilma 1.10 Kg'),Product('MT145X300LG-18',1,'Mantel Rectangular 300 X 150')])],pdf)
     txt.write_text(label('2000018000000001'),encoding='utf-8')
     root=tk.Tk();app=App(root,lib)
+    captured=False
     try:
         app.batch=load_batch(pdf,txt,lib,'Solicitud_01');app.pdf=pdf;app.txt=txt;app.pdf_name.set(pdf.name);app.txt_name.set(txt.name);app.refresh();root.update()
         assert len(app.tree.get_children())==3
@@ -90,7 +91,7 @@ with tempfile.TemporaryDirectory() as d:
         while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
         assert not app.busy and len(app.accumulator.records)==1
         assert app.pages['process'].winfo_ismapped()
-        assert app.stats[2].cget('text')=='1' and app.group_summary.get()=='Solicitudes guardadas: 1'
+        assert app.session_count.get()=='Solicitudes guardadas: 1' and app.group_summary.get()=='Solicitudes guardadas: 1'
         assert len(app.group_tree.get_children())==1
         app.show_page('process')
         source=folder/'Etiqueta Original.zip'
@@ -113,11 +114,17 @@ with tempfile.TemporaryDirectory() as d:
         txt.write_text(label('2000018000000002'),encoding='utf-8')
         app.batch=load_batch(pdf,txt,lib,'Solicitud_02');app.zip=None;app.pdf_name.set('Solicitud_02.pdf');app.txt_name.set('Guías de Solicitud_02');app.show_page('process');app.refresh();app.add_current();deadline=time.monotonic()+15
         while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
-        assert len(Accumulator(app.accumulator.folder).records)==2
+        assert len(app.accumulator.records)==2
+        assert Accumulator(app.accumulator.folder).request_count==0
         assert app.accumulator.request_count==2 and app.group_summary.get()=='Solicitudes guardadas: 2'
         assert len(app.group_tree.get_children())==2 and 'identity' not in app.group_tree.cget('columns')
         assert app.process_export_button.cget('text')=='ARROJAR SOLICITUDES'
         assert app.accumulator.totals()['PT']['TMPN']==40
+        with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'salida')),patch('berserker.ui.open_path'):
+            app.generate();deadline=time.monotonic()+15
+            while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+            assert not app.busy and (app.result/'Control_resumido.pdf').exists()
+            assert app.accumulator.request_count==2
         with patch('berserker.ui.filedialog.askdirectory',return_value=str(folder/'reunidos')),patch('berserker.ui.open_path'):
             app.export_group();deadline=time.monotonic()+15
             while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
@@ -136,15 +143,41 @@ with tempfile.TemporaryDirectory() as d:
             assert app.tree.winfo_height()>60
             assert app.group_add_button.winfo_ismapped()
             assert app.group_add_button.winfo_rootx()+app.group_add_button.winfo_width()<=root.winfo_rootx()+root.winfo_width()
+            assert app.session_count_label.winfo_ismapped()
+            assert app.session_count_label.winfo_rootx()>=app.group_add_button.winfo_rootx()+app.group_add_button.winfo_width()
+            assert abs(app.session_count_label.winfo_rooty()+app.session_count_label.winfo_height()/2-app.group_add_button.winfo_rooty()-app.group_add_button.winfo_height()/2)<9
+            assert app.clear_button.winfo_ismapped()
+            assert app.session_count_label.winfo_rootx()+app.session_count_label.winfo_width()<=app.clear_button.winfo_rootx()
             assert app.process_export_button.winfo_ismapped()
             assert app.process_export_button.winfo_rootx()+app.process_export_button.winfo_width()<=root.winfo_rootx()+root.winfo_width()
         root.geometry('984x668+20+10');root.update()
         bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
         ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')
-        print('Interfaz real: navegación, revisión, persistencia y generación correctas.')
+        captured=True
+        outputs={p:p.read_bytes() for location in (folder/'salida',folder/'reunidos') for p in location.rglob('*') if p.is_file()}
+        rules_before=lib.path.read_bytes()
+        app.clear_button.invoke();root.update()
+        assert app.session_count.get()=='Solicitudes guardadas: 0' and not app.accumulator.records
+        assert not app.group_tree.get_children()
+        for path,data in outputs.items():assert path.read_bytes()==data
+        assert lib.path.read_bytes()==rules_before
+        app.add_current();deadline=time.monotonic()+15
+        while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+        assert app.accumulator.request_count==1 and app.accumulator.totals()['PT']['TMPN']==30
+        old_app=app;app.close()
+        assert old_app.accumulator.request_count==0
+        root=tk.Tk();app=App(root,Library(lib.path));root.update()
+        assert app.session_count.get()=='Solicitudes guardadas: 0' and not app.accumulator.records
+        assert len(app.library.data['rules'])==2
+        app.batch=load_batch(pdf,txt,app.library,'Solicitud_nueva');app.refresh();app.add_current();deadline=time.monotonic()+15
+        while app.busy and time.monotonic()<deadline:root.update();time.sleep(.01)
+        assert app.accumulator.request_count==1 and app.accumulator.totals()['PT']['TMPN']==30
+        for path,data in outputs.items():assert path.read_bytes()==data
+        print('Interfaz real: contador al lado de Guardar, borrado, cierre/reapertura sin arrastre y salidas individuales/adicionales correctas.')
     finally:
         try:
-            root.update()
-            bounds=(root.winfo_rootx(),root.winfo_rooty(),root.winfo_rootx()+root.winfo_width(),root.winfo_rooty()+root.winfo_height())
-            ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')
-        finally:root.destroy()
+            if root.winfo_exists():
+                if not captured:
+                    root.update();ImageGrab.grab(window=root.winfo_id()).save('Berserker_interfaz.png')
+                app.close()
+        except tk.TclError:pass

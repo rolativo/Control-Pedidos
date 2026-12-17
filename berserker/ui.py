@@ -52,7 +52,7 @@ def sort_table(tree,column=None,repeat=False):
 class App:
     def __init__(self,root,library=None):
         self.root=root; self.library=library or Library();self.batch=None;self.result=None
-        self.pdf=None;self.txt=None;self.zip=None;self.busy=False;self.events=queue.Queue()
+        self.pdf=None;self.txt=None;self.zip=None;self.busy=False;self.closing=False;self.events=queue.Queue()
         self.accumulator=Accumulator(self.library.path.parent/'Solicitudes_temporales')
         root.title('Berserker')
         screen_w,screen_h=root.winfo_screenwidth(),root.winfo_screenheight()
@@ -90,6 +90,8 @@ class App:
         self.main=tk.Frame(root,bg=PAPER);self.main.pack(side='left',fill='both',expand=True,padx=22 if self.compact else 28,pady=16 if self.compact else 23)
         self.pages={}
         self.make_process();self.make_group();self.make_library();self.make_copies();self.show_page('process')
+        root.protocol('WM_DELETE_WINDOW',self.close)
+        if self.accumulator.cleanup_warning:self.status.set(self.accumulator.cleanup_warning)
         root.after(100,self.poll)
         root.report_callback_exception=lambda kind,exc,tb:self.error(exc.with_traceback(tb))
 
@@ -144,21 +146,25 @@ class App:
             self.button(body,title,lambda k=kind:self.choose(k)).grid(row=row,column=1,sticky='e',pady=3)
         body.columnconfigure(0,weight=1)
         self.button(body,'ABRIR ZIP',lambda:self.choose('zip')).grid(row=0,column=2,rowspan=2,padx=(12,0))
-        self.statrow=tk.Frame(page,bg=PAPER);self.statrow.pack(fill='x',pady=10 if self.compact else 16)
+        self.statrow=tk.Frame(page,bg=PAPER);self.statrow.pack(fill='x',pady=(8,7))
         self.stats=[]
-        for caption in ('PEDIDOS','PRODUCTOS','SOLICITUDES GUARDADAS','POR CONFIRMAR'):
-            frame=tk.Frame(self.statrow,bg=WHITE,highlightbackground=INK,highlightthickness=2)
-            frame.pack(side='left',fill='x',expand=True,padx=(0,8))
-            value=self.label(frame,'—',17 if self.compact else 20,True,bg=WHITE);value.pack(anchor='w',padx=13,pady=(5 if self.compact else 8,0))
-            self.label(frame,caption,8,True,bg=WHITE).pack(anchor='w',padx=13,pady=(1,8));self.stats.append(value)
-        self.stats[2].configure(text=str(self.accumulator.request_count))
+        for caption in ('Pedidos:','Productos:','Por confirmar:'):
+            frame=tk.Frame(self.statrow,bg=PAPER);frame.pack(side='left',padx=(0,24))
+            self.label(frame,caption,10,True).pack(side='left')
+            value=self.label(frame,'—',10,True);value.pack(side='left',padx=(6,0));self.stats.append(value)
+        session_bar=tk.Frame(page,bg=WHITE,highlightbackground=INK,highlightthickness=1,padx=9,pady=6)
+        session_bar.pack(fill='x',pady=(0,9))
+        self.group_add_button=self.button(session_bar,'GUARDAR SOLICITUD TEMPORAL',self.add_current,True);self.group_add_button.pack(side='left')
+        self.session_count=tk.StringVar(value='Solicitudes guardadas: 0')
+        self.session_count_label=self.label(session_bar,textvariable=self.session_count,size=10,bold=True,bg=WHITE)
+        self.session_count_label.pack(side='left',padx=12)
+        self.clear_button=self.button(session_bar,'BORRAR TEMPORALES',self.clear_temporaries);self.clear_button.pack(side='right')
         review,body=self.panel(page,'02 / REVISA ANTES DE GENERAR');review.pack(fill='both',expand=True)
         bar=tk.Frame(body,bg=WHITE);bar.pack(fill='x',pady=(0,8))
         self.pending_only=tk.BooleanVar(value=False)
         self.pending_filter=ttk.Checkbutton(bar,text='Por confirmar',variable=self.pending_only,command=self.refresh);self.pending_filter.pack(side='left')
         self.button(bar,'EDITAR PRODUCTO',self.edit_selected).pack(side='right')
         self.button(bar,'TOTALES POR SKU',self.show_totals).pack(side='right',padx=8)
-        self.group_add_button=self.button(bar,'GUARDAR SOLICITUD TEMPORAL',self.add_current);self.group_add_button.pack(side='right',padx=(0,5))
         columns=('number','sku','sold','multiple','total','area','state')
         self.tree=ttk.Treeview(body,columns=columns,show='headings',height=7,selectmode='browse')
         for key,title,width in zip(columns,('PEDIDO','SKU','VENDIDOS','CONTENIDO','TOTAL','ÁREA','ESTADO'),(65,160,75,85,70,90,95)):
@@ -204,7 +210,7 @@ class App:
         sold=sum(item.sold or 0 for item in self.batch.items)
         pending=sum(item.pending for item in self.batch.items)
         self.total_text.set('TOTAL GENERAL: '+quantity_text(total,grouped=True)+'  ·  VENDIDOS: '+quantity_text(sold,grouped=True)+(f'  ·  {pending} pendientes sin sumar' if pending else ''))
-        for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),self.accumulator.request_count,sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
+        for label,value in zip(self.stats,(len(self.batch.orders),len(self.batch.items),sum(i.pending for i in self.batch.items))):label.configure(text=str(value))
         self.status.set('Revisa los productos pendientes. Las descripciones del control se limitan a 60 caracteres.')
 
     def edit_selected(self):
@@ -250,7 +256,9 @@ class App:
         self.header(page,'SOLICITUDES GUARDADAS.','Una fila por archivo. Al arrojar, los SKU repetidos se suman por área.')
         bar=tk.Frame(page,bg=PAPER);bar.pack(fill='x',pady=(0,10))
         self.button(bar,'GUARDAR SOLICITUD TEMPORAL',self.add_current,True).pack(side='left')
-        self.group_summary=tk.StringVar();self.label(page,textvariable=self.group_summary,size=20,bold=True,wraplength=680).pack(anchor='w',pady=10)
+        self.group_summary=self.session_count
+        self.label(bar,textvariable=self.group_summary,size=10,bold=True).pack(side='left',padx=12)
+        self.group_clear_button=self.button(bar,'BORRAR TEMPORALES',self.clear_temporaries);self.group_clear_button.pack(side='right')
         self.group_details=tk.StringVar();self.label(page,textvariable=self.group_details,size=10,fg=MUTED).pack(anchor='w',pady=(0,10))
         columns=('source','orders','products','total')
         container=tk.Frame(page,bg=PAPER)
@@ -263,7 +271,7 @@ class App:
         self.button(bottom,'QUITAR ARCHIVO',self.remove_group).pack(side='left')
         self.button(bottom,'DESHACER',self.undo_group).pack(side='left',padx=8)
         self.group_export_button=self.button(bottom,'ARROJAR SOLICITUDES',self.export_group,True);self.group_export_button.pack(side='right')
-        self.label(page,'Arroja un AHK de PT, otro de ALMACEN y un PDF de Eshop, cuando correspondan.\nLa lista se conserva hasta que quites los archivos. Ctrl+A selecciona todos.',9,fg=MUTED,wraplength=680).pack(side='bottom',anchor='w',pady=8)
+        self.label(page,'Arroja salidas adicionales: AHK de PT y ALMACEN, y PDF de Eshop cuando correspondan.\nSolo durante esta sesión: al cerrar se borran los temporales. Los archivos generados se conservan.',9,fg=MUTED,wraplength=680).pack(side='bottom',anchor='w',pady=8)
         container.pack(fill='both',expand=True)
         self.group_tree.bind('<Control-a>',lambda event:self.group_tree.selection_set(self.group_tree.get_children()))
         self.refresh_group()
@@ -276,7 +284,6 @@ class App:
         totals=self.accumulator.totals();total=sum(sum(rows.values()) for rows in totals.values())
         self.group_summary.set(f'Solicitudes guardadas: {self.accumulator.request_count}')
         self.group_details.set(f'{len(self.accumulator.records)} pedidos incluidos  ·  Total general: '+quantity_text(total,grouped=True))
-        self.stats[2].configure(text=str(self.accumulator.request_count))
 
     def add_current(self):
         if self.busy:return
@@ -294,8 +301,15 @@ class App:
     def undo_group(self):
         if not self.busy:self.work(self.accumulator.restore_previous,'group_remove')
 
-    def open_temporary(self):
-        if self.accumulator.snapshot:open_path(self.accumulator.snapshot)
+    def clear_temporaries(self):
+        if self.busy:return
+        self.accumulator.clear();self.refresh_group()
+        self.status.set('Temporales borrados. Tus archivos generados y tus reglas se conservan.')
+
+    def close(self):
+        if self.busy:
+            self.closing=True;self.root.withdraw();return
+        self.accumulator.close();self.root.destroy()
 
     def export_group(self):
         if self.busy:return
@@ -417,7 +431,7 @@ class App:
     def work(self,command,kind):
         if self.busy:return
         self.busy=True
-        for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button,self.process_export_button):button.configure(state='disabled')
+        for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button,self.process_export_button,self.clear_button,self.group_clear_button):button.configure(state='disabled')
         self.status.set('Preparando archivos…');self.copy_status.set('Preparando copia…' if kind=='copy' else 'Tus cambios se conservan en la biblioteca.')
         def worker():
             try:self.events.put((kind,True,command()))
@@ -427,7 +441,8 @@ class App:
     def poll(self):
         try:
             kind,ok,value=self.events.get_nowait();self.busy=False
-            for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button,self.process_export_button):button.configure(state='normal')
+            if self.closing:self.close();return
+            for button in (self.generate_button,self.export_button,self.group_add_button,self.group_export_button,self.process_export_button,self.clear_button,self.group_clear_button):button.configure(state='normal')
             if not ok:self.error(value)
             elif kind=='load':self.batch=value;self.result=None;self.open_button.configure(state='disabled');self.refresh()
             elif kind=='generate':

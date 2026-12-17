@@ -23,19 +23,18 @@ class AccumulatorTests(unittest.TestCase):
         txt.write_text(label(identifier),encoding='utf-8')
         return load_batch(pdf,txt,self.library,identifier)
 
-    def test_two_requests_survive_restart_and_merge_exact_totals_with_single_script_per_area(self):
+    def test_two_requests_merge_exact_totals_with_single_extra_script_per_area(self):
         first=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla'),Product('CTP',2,'5 Cobija'),Product('RTZ5',1,'1 Pieza')])
         second=self.batch('2000018000000002',[Product('TMPN',2,'15 Toalla'),Product('CTP',1,'2.5 Piezas'),Product('RTZ5',2,'1 Pieza')])
         self.accumulator.add(first);self.accumulator.add(second)
-        reloaded=Accumulator(self.accumulator.folder)
+        reloaded=self.accumulator
         self.assertEqual(reloaded.totals()['PT'],{'TMPN':Decimal(40)})
         self.assertEqual(reloaded.totals()['ALMACEN']['CTP'],Decimal('12.5'))
-        scripts=list(reloaded.snapshot.glob('*.ahk'));self.assertEqual(len(scripts),2)
-        for path in scripts:
-            self.assertNotIn('F11',path.read_text(encoding='utf-8-sig'));self.assertNotIn('RTZ5',path.read_text(encoding='utf-8-sig'))
+        self.assertFalse(self.accumulator.folder.exists())
         output=reloaded.export(self.root/'salida')
         pt=next(output.glob('PT_*.ahk')).read_text(encoding='utf-8-sig')
         warehouse=next(output.glob('ALMACEN_*.ahk')).read_text(encoding='utf-8-sig')
+        self.assertNotIn('F11',pt+warehouse);self.assertNotIn('RTZ5',pt+warehouse)
         self.assertIn('["TMPN", "40"]',pt);self.assertEqual(pt.count('filas.Push'),1)
         self.assertIn('["CTP", "12.5"]',warehouse);self.assertEqual(warehouse.count('filas.Push'),1)
         self.assertTrue(next(output.glob('Eshop_*.pdf')).is_file())
@@ -50,20 +49,21 @@ class AccumulatorTests(unittest.TestCase):
         self.assertEqual(self.accumulator.add(first)['updated'],1)
         self.assertEqual(self.accumulator.totals()['PT']['TMPN'],Decimal('0.25'))
         key=self.accumulator.records[0]['key'];self.accumulator.remove([key])
-        self.assertFalse(Accumulator(self.accumulator.folder).records)
-        self.assertFalse(list(self.accumulator.snapshot.glob('*.ahk')))
+        self.assertFalse(self.accumulator.records)
+        self.assertFalse(self.accumulator.folder.exists())
         self.accumulator.restore_previous()
         self.assertEqual(self.accumulator.totals()['PT']['TMPN'],Decimal('0.25'))
 
-    def test_failed_write_or_pending_product_keeps_last_complete_snapshot(self):
+    def test_pending_product_or_bad_labels_keeps_current_session_unchanged(self):
         first=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')]);self.accumulator.add(first)
         second=self.batch('2000018000000002',[Product('TMPN',1,'10 Toalla')])
-        with patch('berserker.accumulator.os.replace',side_effect=PermissionError('en uso')):
-            with self.assertRaises(PermissionError):self.accumulator.add(second)
-        self.assertEqual(len(Accumulator(self.accumulator.folder).records),1)
+        text=second.label_text;second.label_text=label('2000018999999999')
+        with self.assertRaises(ControlError):self.accumulator.add(second)
+        self.assertEqual(len(self.accumulator.records),1)
+        second.label_text=text
         second.items[0].multiplier=None
         with self.assertRaises(ControlError):self.accumulator.add(second)
-        self.assertEqual(len(Accumulator(self.accumulator.folder).records),1)
+        self.assertEqual(len(self.accumulator.records),1)
 
     def test_sku_correction_is_remembered_and_applied_to_all_outputs_and_accumulation(self):
         batch=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')])
@@ -78,20 +78,29 @@ class AccumulatorTests(unittest.TestCase):
         self.accumulator.add(reloaded)
         self.assertEqual(self.accumulator.totals()['ALMACEN'],{'CORREGIDO-25':Decimal('0.5')})
 
-    def test_malformed_saved_state_is_reported_and_preserved(self):
-        batch=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')]);self.accumulator.add(batch)
-        state=self.accumulator.snapshot/'estado.json';state.write_text('dañado',encoding='utf-8')
-        with self.assertRaises(ControlError):Accumulator(self.accumulator.folder)
-        self.assertEqual(state.read_text(encoding='utf-8'),'dañado')
+    def test_close_forgets_temporaries_but_preserves_individual_outputs_merged_outputs_and_rules(self):
+        self.library.set_rule('TMPN','10 Toalla',10)
+        batch=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')])
+        individual=generate(batch,self.root/'salida',self.library)
+        self.accumulator.add(batch);merged=self.accumulator.export(self.root/'salida')
+        before={path:path.read_bytes() for folder in (individual,merged) for path in folder.iterdir() if path.is_file()}
+        library_before=self.library.path.read_bytes()
+        self.accumulator.close()
+        self.assertEqual(self.accumulator.request_count,0)
+        self.assertEqual(Accumulator(self.accumulator.folder).request_count,0)
+        self.assertEqual(self.library.path.read_bytes(),library_before)
+        for path,data in before.items():self.assertEqual(path.read_bytes(),data)
+        with self.assertRaises(ControlError):self.accumulator.restore_previous()
 
-    def test_updating_refreshes_old_temporary_scripts_without_duplicating_orders(self):
-        batch=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')]);self.accumulator.add(batch)
-        old=self.accumulator.snapshot;state=old/'estado.json';data=json.loads(state.read_text(encoding='utf-8'))
-        data.pop('version');state.write_text(json.dumps(data),encoding='utf-8')
-        (old/'PT_temporal.ahk').write_text('MsgBox, Proceso terminado.',encoding='utf-8-sig')
-        updated=Accumulator(self.accumulator.folder)
-        self.assertEqual(len(updated.records),1);self.assertEqual(updated.totals()['PT']['TMPN'],10)
-        self.assertIn('Me hiciste terminar ... Bebe',(updated.snapshot/'PT_temporal.ahk').read_text(encoding='utf-8-sig'))
+    def test_clear_is_immediate_and_next_request_does_not_include_previous_quantities(self):
+        first=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')])
+        second=self.batch('2000018000000002',[Product('TMPN',2,'15 Toalla')])
+        self.accumulator.add(first);self.accumulator.add(second)
+        self.assertEqual(self.accumulator.totals()['PT']['TMPN'],40)
+        self.accumulator.clear();self.assertEqual(self.accumulator.request_count,0)
+        with self.assertRaises(ControlError):self.accumulator.restore_previous()
+        self.accumulator.add(second)
+        self.assertEqual(self.accumulator.request_count,1);self.assertEqual(self.accumulator.totals()['PT']['TMPN'],30)
 
     def test_counter_counts_files_with_many_orders_and_outputs_sum_only_skus_per_area(self):
         def many(first,count,source,sold,multiplier):
@@ -108,7 +117,7 @@ class AccumulatorTests(unittest.TestCase):
         self.assertEqual(self.accumulator.add(second)['requests'],2)
         self.assertEqual(self.accumulator.add(first)['requests'],2)
         self.assertEqual(len(self.accumulator.records),20)
-        reloaded=Accumulator(self.accumulator.folder);self.assertEqual(reloaded.request_count,2)
+        reloaded=self.accumulator;self.assertEqual(reloaded.request_count,2)
         self.assertEqual(reloaded.totals()['PT']['TMPN'],200)
         self.assertEqual(reloaded.totals()['ALMACEN']['CTP'],5)
         self.assertEqual(reloaded.totals()['ESHOP']['RTZ5'],4)
@@ -120,15 +129,14 @@ class AccumulatorTests(unittest.TestCase):
         self.assertEqual(len(reloaded.records),8)
         reloaded.restore_previous();self.assertEqual(reloaded.request_count,2)
 
-    def test_previous_version_orders_are_migrated_by_source_without_losing_quantities(self):
-        first=self.batch('2000018000000001',[Product('TMPN',1,'10 Toalla')]);first.source_name='Archivo A'
-        second=self.batch('2000018000000002',[Product('TMPN',2,'15 Toalla')]);second.source_name='Archivo B'
-        self.accumulator.add(first);self.accumulator.add(second)
-        path=self.accumulator.snapshot/'estado.json';data=json.loads(path.read_text(encoding='utf-8'))
-        for row in data['records']:row.pop('request_id')
-        data['version']='2026.12.15.1';path.write_text(json.dumps(data),encoding='utf-8')
-        migrated=Accumulator(self.accumulator.folder)
-        self.assertEqual(migrated.request_count,2);self.assertEqual(migrated.totals()['PT']['TMPN'],40)
+    def test_previous_version_disk_cache_is_deleted_and_never_loaded_again(self):
+        folder=self.accumulator.folder;folder.mkdir()
+        snapshot=folder/('lote_'+'a'*32);snapshot.mkdir()
+        (snapshot/'estado.json').write_text('estado antiguo',encoding='utf-8')
+        (snapshot/'PT_temporal.ahk').write_text('archivo antiguo',encoding='utf-8')
+        (folder/'actual.json').write_text('incluso si la caché está dañada',encoding='utf-8')
+        restarted=Accumulator(folder)
+        self.assertEqual(restarted.request_count,0);self.assertFalse(folder.exists())
 
 
 if __name__=='__main__':unittest.main()

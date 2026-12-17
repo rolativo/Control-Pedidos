@@ -7,7 +7,6 @@ import sys
 import tkinter as tk
 from berserker import VERSION
 from berserker.core import Library,load_batch,load_zip,generate,export_copy,downloads_folder
-from berserker.accumulator import Accumulator
 
 
 def main():
@@ -21,17 +20,15 @@ def main():
     try:
         library=Library(args.biblioteca)
         if args.sin_ventana:
+            if args.guardar_temporal or args.reunir_temporales:
+                raise ValueError('Las solicitudes temporales solo se acumulan mientras la ventana de Berserker está abierta. Usa Guardar solicitud temporal y Arrojar solicitudes en la ventana.')
             if args.exportar_copia:
                 if not args.salida:raise ValueError('Selecciona la carpeta de salida.')
                 result=export_copy(library,Path(sys.executable),args.salida)
-            elif args.reunir_temporales:
-                result=Accumulator(library.path.parent/'Solicitudes_temporales').export(args.salida)
             else:
                 if not (args.zip or (args.pdf and args.txt)):raise ValueError('Selecciona control PDF y guías TXT, o un ZIP.')
                 batch=load_zip(args.zip,library) if args.zip else load_batch(args.pdf,args.txt,library)
-                if args.guardar_temporal:
-                    accumulator=Accumulator(library.path.parent/'Solicitudes_temporales');accumulator.add(batch);result=accumulator.snapshot
-                else:result=generate(batch,args.salida,library)
+                result=generate(batch,args.salida,library)
             if sys.stdout:print(str(result))
             return 0
         from berserker.ui import App

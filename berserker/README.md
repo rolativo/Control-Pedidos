@@ -35,11 +35,11 @@ La tabla principal muestra el total general de cantidades calculadas y el total 
 ## Agrupar solicitudes
 
 1. Carga y revisa un archivo en Procesar pedidos. El filtro POR CONFIRMAR muestra solo productos cuya cantidad necesita revisión.
-2. Presiona GUARDAR SOLICITUD TEMPORAL. El contador indica «Solicitudes guardadas: 1», aunque el archivo incluya muchos pedidos. Permaneces en Procesar pedidos para cargar el siguiente archivo. No ejecuta el AHK ni marca el ZIP como Surtido; eso sigue ocurriendo al generar las guías.
-3. Carga el siguiente archivo y vuelve a guardar: el contador cambia a 2. Los temporales se conservan al cerrar.
-4. Presiona ARROJAR SOLICITUDES en la pantalla principal o en SOLICITUDES GUARDADAS. Crea un único AHK de PT y otro de ALMACEN cuando correspondan, agrupando los SKU repetidos y sumando solo sus cantidades. Eshop se reúne en PDF.
+2. Presiona GUARDAR SOLICITUD TEMPORAL. Inmediatamente a su lado el contador indica «Solicitudes guardadas: 1», aunque el archivo incluya muchos pedidos. Permaneces en Procesar pedidos para cargar el siguiente archivo. No ejecuta el AHK ni marca el ZIP como Surtido; eso sigue ocurriendo al generar las guías.
+3. Carga el siguiente archivo y vuelve a guardar: el contador cambia a 2. La lista existe solo en la memoria de esta ventana abierta. BORRAR TEMPORALES la vacía de inmediato y regresa el contador a cero.
+4. GENERAR ARCHIVOS sigue creando las guías, hoja de control y salidas individuales de cada archivo. ARROJAR SOLICITUDES crea salidas adicionales sumadas: un único AHK de PT y otro de ALMACEN cuando correspondan, agrupando los SKU repetidos y sumando solo sus cantidades. Eshop se reúne en PDF.
 
-La lista muestra una sola fila por archivo con el número de pedidos, productos y total. Cargar otra vez el mismo archivo actualiza sus datos y no aumenta el contador ni duplica las cantidades. Los archivos distintos se reconocen por sus pedidos, incluso si tienen el mismo nombre. Un pedido ya guardado se actualiza mediante Venta, Pack ID o Envío y no se suma dos veces. Puedes quitar archivos seleccionados (Ctrl+A selecciona todos) y recuperar el estado anterior con DESHACER. Arrojar solicitudes conserva la lista hasta que retires los archivos; cada exportación tiene su consecutivo. La agrupación guarda las cantidades y áreas confirmadas en cada captura; para cambiar una solicitud guardada, corrígela y vuelve a presionar GUARDAR SOLICITUD TEMPORAL. Los temporales anteriores se migran agrupándolos por nombre de archivo y conservando sus cantidades. Las copias portables incluyen la biblioteca, sin trasladar solicitudes temporales a otro equipo.
+La lista muestra una sola fila por archivo con el número de pedidos, productos y total. Cargar otra vez el mismo archivo actualiza sus datos y no aumenta el contador ni duplica las cantidades. Los archivos distintos se reconocen por sus pedidos, incluso si tienen el mismo nombre. Un pedido ya guardado se actualiza mediante Venta, Pack ID o Envío y no se suma dos veces. Puedes quitar archivos seleccionados (Ctrl+A selecciona todos) y recuperar el estado anterior con DESHACER durante la sesión. BORRAR TEMPORALES elimina también ese historial. Al cerrar la ventana se olvida toda la agrupación y la siguiente apertura empieza en cero; no se guardan estados de sesión en disco. La caché de temporales de versiones anteriores se elimina al iniciar y nunca se carga. Las reglas y todos los archivos individuales o sumados que ya se generaron se conservan. Si cierras mientras se genera un archivo, termina esa operación y después descarta los temporales. Las copias portables incluyen la biblioteca, sin solicitudes temporales.
 
 ## Salidas
 
@@ -50,7 +50,7 @@ La lista muestra una sola fila por archivo con el número de pedidos, productos 
 
 Eshop permanece en guías y control y genera un resumen PDF independiente cuando hay productos de esa área. No genera AHK. Los archivos AHK son compatibles con AutoHotkey v1, incluyen SKU y cantidad mediante F5, avanzan automáticamente, pausan con F12 y terminan con Pause. No incluyen F11 ni precios. Generarlos no los ejecuta.
 
-Al finalizar, los AHK muestran: `Me hiciste terminar ... Bebe`. Se aplica también a los temporales y a los reunidos.
+Al finalizar, los AHK muestran: `Me hiciste terminar ... Bebe`. Se aplica a las salidas individuales y a las reunidas.
 
 ## Copias actualizadas
 
